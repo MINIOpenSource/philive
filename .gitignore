@@ -6,7 +6,11 @@
 /apps/client-core/dist/
 
 # Platform build artifacts & caches
+/core/prpr-avc/static-lib/*/
 /platforms/android/build/
+/platforms/android/build-*/
+/platforms/android/.idea/
+/platforms/android/*.iml
 /platforms/android/*.apk
 /platforms/android/*.idsig
 /platforms/android/*.jks
@@ -15,11 +19,11 @@
 /platforms/ohos/entry/build/
 /platforms/ohos/oh_modules/
 /platforms/ohos/entry/oh_modules/
-/platforms/ohos/entry/libs/arm64-v8a/libphira.so
+/platforms/ohos/entry/libs/arm64-v8a/libphilive.so
 /platforms/ohos/entry/src/main/resources/resfile/assets/
 /platforms/ohos/*.hap
 /platforms/ios/build/
-/platforms/ios/phira.xcodeproj/xcuserdata/
+/platforms/ios/philive.xcodeproj/xcuserdata/
 /platforms/ios/xcode/LocalSigning.xcconfig
 
 # Runtime data & OS junk

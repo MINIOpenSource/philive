@@ -34,10 +34,10 @@ if ($StartLiveProxy) {
     exit $LASTEXITCODE
 }
 
-$SandboxDir = Join-Path $env:TEMP ("phira-live-qa-" + [Guid]::NewGuid().ToString("N"))
+$SandboxDir = Join-Path $env:TEMP ("philive-qa-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $SandboxDir | Out-Null
-$PrevDataDir = $env:PHIRA_LIVE_DATA_DIR
-$env:PHIRA_LIVE_DATA_DIR = $SandboxDir
+$PrevDataDir = $env:PHILIVE_DATA_DIR
+$env:PHILIVE_DATA_DIR = $SandboxDir
 
 try {
     Write-Host "==> [1/3] Compiling Network Chaos Proxy utility..." -ForegroundColor Cyan
@@ -53,10 +53,16 @@ try {
         $ReleaseDir = Join-Path $RepoRoot "release"
         $PlsExe = Get-ChildItem -Path $ReleaseDir -Filter "PLS-*.exe" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        $PlrExe = Get-ChildItem -Path $ReleaseDir -Filter "PLR-*.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        $PldExe = Get-ChildItem -Path $ReleaseDir -Filter "PLD-*.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        $PlhExe = Get-ChildItem -Path $ReleaseDir -Filter "PLH-*.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
         $PlcExe = Get-ChildItem -Path $ReleaseDir -Filter "PLC-*.exe" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
-        foreach ($Bin in @($PlsExe, $PlcExe)) {
+        foreach ($Bin in @($PlsExe, $PlrExe, $PldExe, $PlhExe, $PlcExe)) {
             if ($null -eq $Bin) { continue }
             Write-Host "    Verifying startup health: $($Bin.Name)" -ForegroundColor Gray
             $Proc = Start-Process -FilePath $Bin.FullName -WorkingDirectory $SandboxDir -PassThru
@@ -70,8 +76,8 @@ try {
         }
     }
 
-    Write-Host "==> All Phira Live stability & weak-network checks PASSED." -ForegroundColor Green
+    Write-Host "==> All PhiLive stability & weak-network checks PASSED." -ForegroundColor Green
 } finally {
-    $env:PHIRA_LIVE_DATA_DIR = $PrevDataDir
+    $env:PHILIVE_DATA_DIR = $PrevDataDir
     Remove-Item -Recurse -Force $SandboxDir -ErrorAction SilentlyContinue
 }

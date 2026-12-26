@@ -1,4 +1,4 @@
-//! Phira Live Dashboard (PLD):
+//! PhiLive Dashboard (PLD):
 //! - Freely resizable single-window broadcast director console replacing the 3 oversized fixed windows
 //! - Self-drawn custom dark-glass titlebar compatible with Windows 11 DWM rounded corners, drop shadow,
 //!   Aero Snap, and global minimize/maximize/restore animations
@@ -9,29 +9,26 @@ use crate::{
     core::{BOLD_FONT, PGR_FONT},
     ext::ScaleType,
     mirror::{
-        copy_text_to_clipboard, cycle_hub_client_slot, cycle_hub_client_team, get_active_hub_slot,
-        get_connected_peer, get_host_audio_prefs, get_host_tournament_chart_name, get_local_lan_ip,
-        get_peer_status, get_peer_status_tag, get_valid_lan_ips, host_audio_offload,
-        host_shader_enabled, host_tournament_abort_match, host_tournament_dispatch_pool_key,
-        host_tournament_import_pool_zips, host_tournament_is_paused, host_tournament_judge_mode,
-        host_tournament_mode, host_tournament_remake_round, host_tournament_select_chart_from_zip,
-        host_tournament_start_all, host_tournament_toggle_pause, hub_broadcast_tournament_sync,
-        is_in_game_scene, list_hub_clients, list_output_audio_devices, push_director_toast,
-        read_text_from_clipboard, request_open_offline_render, resolve_tournament_view_slots,
-        reset_tournament_total_scores, set_active_hub_slot, set_host_audio_prefs,
-        set_host_tournament_judge_mode, set_host_tournament_mode, set_hub_client_name,
-        toggle_host_audio_offload, toggle_host_shader_enabled, ToastKind,
+        copy_text_to_clipboard, get_active_hub_slot, get_connected_peer, get_host_audio_prefs,
+        get_host_tournament_chart_name, get_local_lan_ip, get_peer_status, get_peer_status_tag,
+        get_valid_lan_ips, host_audio_offload, host_shader_enabled, host_tournament_is_paused,
+        host_tournament_judge_mode, host_tournament_mode, is_in_game_scene,
+        is_remote_studio_subscriber, list_hub_clients, list_output_audio_devices,
+        pld_monitor_audio_enabled, push_director_toast, read_text_from_clipboard,
+        request_start_offline_render, resolve_tournament_view_slots, set_host_audio_prefs,
+        studio_node_role, toggle_pld_monitor_audio, StudioNodeRole, ToastKind,
     },
     scene::DIALOG,
     spout_out::{
-        get_spout_fps, get_status_label, is_spout_ready, COMP_H, COMP_W, PLM_W, PLT_H, PL_W,
+        get_spout_fps, get_status_label, is_spout_ready, COMP_H, COMP_W, PLG_H, PLG_W, PLM_W, PLT_H,
+    },
+    studio_bus::{
+        connected_pls_endpoint, get_studio_target_server, remote_studio_counts,
+        send_or_execute_studio_command, set_studio_target_server, StudioCommand,
     },
     tournament::{
-        adjust_series_wins, assign_bp_turn, clear_bp_turn, clear_pool, get_dual_slots,
-        get_match_summary, list_pool, remove_pool_item, reset_pool_statuses, reset_series_scores,
-        set_dual_slots, set_pool_item_status_manual, set_pool_item_tag, set_team_names,
-        set_tournament_format, set_view_mode, start_standard_bp, team_label,
-        toggle_auto_dispatch_pick, PoolItemStatus, TournamentFormat, TournamentViewMode,
+        get_dual_slots, get_match_summary, list_pool, team_label, PoolItemStatus, TournamentFormat,
+        TournamentViewMode,
     },
     ui::{TextPainter, Ui},
 };
@@ -52,6 +49,8 @@ const CAPTION_TOTAL_W: f32 = CAPTION_BTN_W * 3.0; // 138px
 enum NormalDockTab {
     Control,
     Queue,
+    BiliOpen,
+    OfflineRender,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +65,12 @@ enum PldEditTarget {
     PlayerName { client_id: String, seat: char },
     TeamName { team: u8 },
     PoolTag { chart_key: String },
+    PlsAddress,
+    BiliAppId,
+    BiliCode,
+    BiliAccessKeyId,
+    BiliAccessKeySecret,
+    BiliRelayUrl,
 }
 
 struct PldEditModal {
@@ -82,8 +87,10 @@ enum QueueInputFocus {
     Title,
 }
 
-pub struct PhiraLiveDashboard {
+pub struct PhiLiveDashboard {
     icon_tex: Option<Texture2D>,
+    icon_medium_tex: Option<Texture2D>,
+    icon_micro_tex: Option<Texture2D>,
     bg_tex: Option<Texture2D>,
     bg_ver: u64,
     show_guides: bool,
@@ -105,24 +112,55 @@ pub struct PhiraLiveDashboard {
     saved_music_vol: f32,
     saved_sfx_vol: f32,
     toasts: Vec<(String, ToastKind, Instant)>,
+    last_touch_pos: Option<(f32, f32)>,
+    active_touch_id: Option<u64>,
+    touch_wheel_y: f32,
+    #[cfg(target_env = "ohos")]
+    ohos_modal_dispatched: bool,
+    // Dedicated Offline Render Tab state
+    rephi_list: Vec<std::path::PathBuf>,
+    rephi_scroll: usize,
+    rephi_selected: Option<crate::rephi::RephiInspectInfo>,
+    rephi_chart_override: Option<std::path::PathBuf>,
+    rephi_output_override: Option<std::path::PathBuf>,
+    rephi_res_idx: usize, // 0=1080p, 1=2K, 2=4K
+    rephi_fps: u32,       // 60 or 120
+    rephi_codec: crate::rephi::VideoCodec,
+    rephi_show_touches: bool,
+    rephi_skip_pause: bool,
+    rephi_no_shader: bool,
+    rephi_disable_ap_fc: bool,
+    rephi_show_hud: bool,
+    rephi_list_loaded: bool,
+    show_bili_advanced: bool,
+    show_bili_connect_confirm: bool,
 }
 
-impl Default for PhiraLiveDashboard {
+impl Default for PhiLiveDashboard {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PhiraLiveDashboard {
+impl PhiLiveDashboard {
     pub fn new() -> Self {
-        let icon_tex = crate::embedded_assets::read_asset("icon.png")
-            .and_then(|b| image::load_from_memory(&b).ok())
-            .map(|img| {
-            let rgba = img.to_rgba8();
-            let tex = Texture2D::from_rgba8(rgba.width() as u16, rgba.height() as u16, rgba.as_raw());
-            tex.set_filter(FilterMode::Linear);
-            tex
-        });
+        let load_icon = |name: &str| {
+            crate::embedded_assets::read_asset(name)
+                .and_then(|b| image::load_from_memory(&b).ok())
+                .map(|img| {
+                    let rgba = img.to_rgba8();
+                    let tex = Texture2D::from_rgba8(
+                        rgba.width() as u16,
+                        rgba.height() as u16,
+                        rgba.as_raw(),
+                    );
+                    tex.set_filter(FilterMode::Linear);
+                    tex
+                })
+        };
+        let icon_tex = load_icon("icon.png");
+        let icon_medium_tex = load_icon("icon_medium.png");
+        let icon_micro_tex = load_icon("icon_micro.png");
 
         #[cfg(not(any(target_os = "android", target_env = "ohos", target_arch = "wasm32")))]
         let audio_devices = list_output_audio_devices();
@@ -131,6 +169,8 @@ impl PhiraLiveDashboard {
 
         Self {
             icon_tex,
+            icon_medium_tex,
+            icon_micro_tex,
             bg_tex: None,
             bg_ver: u64::MAX,
             show_guides: false,
@@ -152,10 +192,120 @@ impl PhiraLiveDashboard {
             saved_music_vol: 1.0,
             saved_sfx_vol: 1.0,
             toasts: Vec::new(),
+            last_touch_pos: None,
+            active_touch_id: None,
+            touch_wheel_y: 0.0,
+            #[cfg(target_env = "ohos")]
+            ohos_modal_dispatched: false,
+            rephi_list: Vec::new(),
+            rephi_scroll: 0,
+            rephi_selected: None,
+            rephi_chart_override: None,
+            rephi_output_override: None,
+            rephi_res_idx: 0,
+            rephi_fps: 60,
+            rephi_codec: crate::rephi::VideoCodec::H265,
+            rephi_show_touches: true,
+            rephi_skip_pause: true,
+            rephi_no_shader: false,
+            rephi_disable_ap_fc: false,
+            rephi_show_hud: true,
+            rephi_list_loaded: false,
+            show_bili_advanced: false,
+            show_bili_connect_confirm: false,
+        }
+    }
+
+    fn poll_pointer(&mut self, dpi: f32) -> (f32, f32, bool) {
+        let (mx_p, my_p) = mouse_position();
+        let mut mx = mx_p / dpi;
+        let mut my = my_p / dpi;
+        let mut clicked = is_mouse_button_pressed(MouseButton::Left);
+        self.touch_wheel_y = 0.0;
+
+        for t in touches() {
+            let tx = t.position.x / dpi;
+            let ty = t.position.y / dpi;
+            match t.phase {
+                TouchPhase::Started => {
+                    self.active_touch_id = Some(t.id);
+                    self.last_touch_pos = Some((tx, ty));
+                    mx = tx;
+                    my = ty;
+                    clicked = true;
+                }
+                TouchPhase::Moved => {
+                    if self.active_touch_id == Some(t.id) || self.active_touch_id.is_none() {
+                        if let Some((_, prev_y)) = self.last_touch_pos {
+                            let dy = ty - prev_y;
+                            if dy.abs() > 14.0 {
+                                self.touch_wheel_y = if dy > 0.0 { 1.0 } else { -1.0 };
+                                self.last_touch_pos = Some((tx, ty));
+                            }
+                        } else {
+                            self.last_touch_pos = Some((tx, ty));
+                        }
+                        mx = tx;
+                        my = ty;
+                    }
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    if self.active_touch_id == Some(t.id) {
+                        self.active_touch_id = None;
+                        self.last_touch_pos = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        (mx, my, clicked)
+    }
+
+    #[inline]
+    fn effective_wheel_y(&self) -> f32 {
+        let (_, wy) = mouse_wheel();
+        if wy.abs() > 0.05 {
+            wy
+        } else {
+            self.touch_wheel_y
         }
     }
 
     fn poll_edit_modal_input(&mut self) {
+        #[cfg(target_env = "ohos")]
+        {
+            if let Some((id, text)) = crate::scene::take_input() {
+                if id == "_pld_modal" {
+                    self.ohos_modal_dispatched = false;
+                    if let Some(m) = self.edit_modal.as_mut() {
+                        m.value = text.chars().take(m.max_chars).collect();
+                        self.commit_edit_modal();
+                    }
+                    return;
+                }
+            }
+            if let Some(id) = crate::scene::take_input_cancelled() {
+                if id == "_pld_modal" {
+                    self.ohos_modal_dispatched = false;
+                    self.edit_modal = None;
+                    return;
+                }
+            }
+            if let Some(m) = self.edit_modal.as_ref() {
+                if !self.ohos_modal_dispatched {
+                    self.ohos_modal_dispatched = true;
+                    crate::scene::request_input(
+                        "_pld_modal",
+                        inputbox::InputBox::new()
+                            .default_text(&m.value)
+                            .title(&m.title),
+                    );
+                }
+            } else {
+                self.ohos_modal_dispatched = false;
+            }
+        }
+
         let Some(modal) = self.edit_modal.as_mut() else {
             return;
         };
@@ -206,7 +356,10 @@ impl PhiraLiveDashboard {
         let val = modal.value.trim().to_string();
         match modal.target {
             PldEditTarget::PlayerName { client_id, seat } => {
-                set_hub_client_name(&client_id, val.clone());
+                send_or_execute_studio_command(StudioCommand::SetHubClientName {
+                    client_id,
+                    name: val.clone(),
+                });
                 if val.is_empty() {
                     push_director_toast(format!("已清除席位 {seat} 选手名绑定"), ToastKind::Info);
                 } else {
@@ -215,18 +368,111 @@ impl PhiraLiveDashboard {
             }
             PldEditTarget::TeamName { team } => {
                 if team == 1 {
-                    set_team_names(Some(val.clone()), None);
+                    send_or_execute_studio_command(StudioCommand::SetTeamNames {
+                        red: Some(val),
+                        blue: None,
+                    });
                 } else {
-                    set_team_names(None, Some(val.clone()));
+                    send_or_execute_studio_command(StudioCommand::SetTeamNames {
+                        red: None,
+                        blue: Some(val),
+                    });
                 }
-                hub_broadcast_tournament_sync();
-                push_director_toast("已更新阵营名称", ToastKind::Ok);
             }
             PldEditTarget::PoolTag { chart_key } => {
-                if set_pool_item_tag(&chart_key, val.clone()) {
-                    hub_broadcast_tournament_sync();
-                    push_director_toast(format!("已更新图池标签: {}", val.to_ascii_uppercase()), ToastKind::Ok);
+                send_or_execute_studio_command(StudioCommand::SetPoolItemTag {
+                    chart_key,
+                    tag: val,
+                });
+            }
+            PldEditTarget::PlsAddress => {
+                set_studio_target_server(if val.is_empty() { None } else { Some(val.clone()) });
+                push_director_toast(
+                    if val.is_empty() {
+                        "已恢复自动连接 PLS".to_string()
+                    } else {
+                        format!("正在连接 PLS: {val}")
+                    },
+                    ToastKind::Info,
+                );
+            }
+            PldEditTarget::BiliAppId => {
+                if val.is_empty() {
+                    send_or_execute_studio_command(StudioCommand::BiliUpdateConfig {
+                        app_id: Some(0),
+                        code: None,
+                        access_key_id: None,
+                        access_key_secret: None,
+                        relay_url: None,
+                    });
+                } else if let Ok(id) = val.parse::<i64>() {
+                    send_or_execute_studio_command(StudioCommand::BiliUpdateConfig {
+                        app_id: Some(id),
+                        code: None,
+                        access_key_id: None,
+                        access_key_secret: None,
+                        relay_url: None,
+                    });
+                    push_director_toast(format!("已保存 B站 App ID: {id}"), ToastKind::Ok);
+                } else {
+                    push_director_toast("App ID 必须为数字", ToastKind::Warn);
                 }
+            }
+            PldEditTarget::BiliCode => {
+                send_or_execute_studio_command(StudioCommand::BiliUpdateConfig {
+                    app_id: None,
+                    code: Some(val.clone()),
+                    access_key_id: None,
+                    access_key_secret: None,
+                    relay_url: None,
+                });
+                push_director_toast(
+                    if val.is_empty() { "已清空主播身份码" } else { "已保存主播身份码" },
+                    ToastKind::Ok,
+                );
+            }
+            PldEditTarget::BiliAccessKeyId => {
+                send_or_execute_studio_command(StudioCommand::BiliUpdateConfig {
+                    app_id: None,
+                    code: None,
+                    access_key_id: Some(val.clone()),
+                    access_key_secret: None,
+                    relay_url: None,
+                });
+                push_director_toast(
+                    if val.is_empty() { "已清空 AccessKey ID" } else { "已更新 AccessKey ID" },
+                    ToastKind::Ok,
+                );
+            }
+            PldEditTarget::BiliAccessKeySecret => {
+                send_or_execute_studio_command(StudioCommand::BiliUpdateConfig {
+                    app_id: None,
+                    code: None,
+                    access_key_id: None,
+                    access_key_secret: Some(val.clone()),
+                    relay_url: None,
+                });
+                push_director_toast(
+                    if val.is_empty() { "已清空 AccessKey Secret" } else { "已更新 AccessKey Secret" },
+                    ToastKind::Ok,
+                );
+            }
+            PldEditTarget::BiliRelayUrl => {
+                send_or_execute_studio_command(StudioCommand::BiliUpdateConfig {
+                    app_id: None,
+                    code: None,
+                    access_key_id: None,
+                    access_key_secret: None,
+                    relay_url: Some(val.clone()),
+                });
+                push_director_toast(
+                    if val.is_empty() {
+                        "已清空 Relay 地址（切换为直连模式）"
+                    } else {
+                        "已更新中转服务地址"
+                    },
+                    ToastKind::Ok,
+                );
             }
         }
     }
@@ -334,7 +580,10 @@ impl PhiraLiveDashboard {
         } else {
             title
         };
-        crate::meta_window::push_queue_item(tag.clone(), final_title.clone());
+        send_or_execute_studio_command(StudioCommand::QueuePush {
+            tag: tag.clone(),
+            title: final_title.clone(),
+        });
         push_director_toast(
             if tag.is_empty() {
                 format!("已加入排队: {final_title}")
@@ -350,16 +599,22 @@ impl PhiraLiveDashboard {
     fn enqueue_current_chart(&self) {
         if let Some((cid_opt, cname, _lvl, _diff)) = crate::track_window::current_chart_brief() {
             let tag = cid_opt.map(|id| format!("#{id}")).unwrap_or_default();
-            crate::meta_window::push_queue_item(tag.clone(), cname.clone());
-            push_director_toast(format!("已将当前演奏曲目加入排队: {cname}"), ToastKind::Ok);
+            send_or_execute_studio_command(StudioCommand::QueuePush {
+                tag,
+                title: cname.clone(),
+            });
+            push_director_toast(format!("已加入排队: {cname}"), ToastKind::Ok);
             return;
         }
         if let Some(st) = get_peer_status().filter(|s| !s.trim().is_empty()) {
             let clean = st.trim_start_matches("当前选择").trim();
             let title = if clean.is_empty() { st } else { clean.to_string() };
             let tag = get_peer_status_tag().unwrap_or_default();
-            crate::meta_window::push_queue_item(tag, title.clone());
-            push_director_toast(format!("已将当前选定曲目加入排队: {title}"), ToastKind::Ok);
+            send_or_execute_studio_command(StudioCommand::QueuePush {
+                tag,
+                title: title.clone(),
+            });
+            push_director_toast(format!("已加入排队: {title}"), ToastKind::Ok);
             return;
         }
         push_director_toast("当前没有正在演奏或选定的曲目", ToastKind::Warn);
@@ -409,18 +664,24 @@ impl PhiraLiveDashboard {
         let dpi = unsafe { get_internal_gl() }
             .quad_context
             .dpi_scale()
-            .clamp(1.0, 3.0);
+            .clamp(1.0, 4.0);
 
-        #[cfg(target_os = "windows")]
-        miniquad::native::windows::set_custom_titlebar_metrics(
+        #[cfg(any(
+            target_os = "windows",
+            target_os = "macos",
+            all(target_os = "linux", not(target_env = "ohos"))
+        ))]
+        miniquad::native::custom_chrome::set_metrics(
             (TITLEBAR_H * dpi).round() as i32,
-            (CAPTION_TOTAL_W * dpi).round() as i32,
+            if cfg!(target_os = "macos") {
+                0
+            } else {
+                (CAPTION_TOTAL_W * dpi).round() as i32
+            },
         );
 
         let lw = win_w / dpi;
-        let (mx_p, my_p) = mouse_position();
-        let (mx, my) = (mx_p / dpi, my_p / dpi);
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        let (mx, my, clicked) = self.poll_pointer(dpi);
 
         let mut ui = Ui::new(painter, Some((0, 0, win_w.round() as i32, win_h.round() as i32)));
         set_camera(&ui.camera());
@@ -438,8 +699,89 @@ impl PhiraLiveDashboard {
         gl.flush();
     }
 
+    fn handle_dropped_files(&mut self) {
+        let dropped = miniquad::take_dropped_files();
+        if dropped.is_empty() {
+            return;
+        }
+        for path in dropped {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let fname = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("文件")
+                .to_string();
+            if ext == "rephi" {
+                match crate::rephi::inspect_rephi_manifest(&path) {
+                    Ok(info) => {
+                        self.normal_tab = NormalDockTab::OfflineRender;
+                        self.rephi_selected = Some(info);
+                        self.rephi_chart_override = None;
+                        self.rephi_output_override = None;
+                        self.rephi_list = crate::rephi::list_recent_rephis();
+                        self.rephi_list_loaded = true;
+                        push_director_toast(format!("已拖入回放: {fname}"), ToastKind::Ok);
+                    }
+                    Err(e) => {
+                        push_director_toast(format!("读取回放失败: {e}"), ToastKind::Warn);
+                    }
+                }
+            } else if ext == "pez" || ext == "zip" {
+                let needs_rephi_chart = !host_tournament_mode()
+                    && self.normal_tab == NormalDockTab::OfflineRender
+                    && self
+                        .rephi_selected
+                        .as_ref()
+                        .map(|s| !s.cache_hit && !s.has_embedded_chart)
+                        .unwrap_or(false);
+                if needs_rephi_chart {
+                    self.rephi_chart_override = Some(path);
+                    push_director_toast(format!("已关联离线渲染谱面: {fname}"), ToastKind::Ok);
+                } else {
+                    match std::fs::read(&path) {
+                        Ok(zip_bytes) => {
+                            if host_tournament_mode() {
+                                send_or_execute_studio_command(StudioCommand::UploadTournamentChartZip {
+                                    zip_bytes,
+                                });
+                            } else {
+                                send_or_execute_studio_command(StudioCommand::SendChartZipToTablet {
+                                    zip_bytes,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            push_director_toast(format!("读取谱面失败: {e}"), ToastKind::Warn);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn render(&mut self, painter: &mut TextPainter, comp_tex: Texture2D, fps: u32) {
+        self.handle_dropped_files();
         self.sync_backdrop();
+        #[cfg(target_env = "ohos")]
+        if let Some((id, path)) = crate::scene::take_file() {
+            if id == "_pld_chart" {
+                if let Ok(zip_bytes) = std::fs::read(&path) {
+                    send_or_execute_studio_command(StudioCommand::UploadTournamentChartZip { zip_bytes });
+                }
+                self.picking_chart.store(false, Ordering::SeqCst);
+            } else if id == "_pld_pool" {
+                if let Ok(zip_bytes) = std::fs::read(&path) {
+                    send_or_execute_studio_command(StudioCommand::UploadPoolZips {
+                        zips: vec![zip_bytes],
+                    });
+                }
+                self.importing_pool.store(false, Ordering::SeqCst);
+            }
+        }
         if self.last_ip_refresh.elapsed().as_secs() >= 5 {
             self.last_ip_refresh = Instant::now();
             self.lan_ip = get_local_lan_ip();
@@ -453,21 +795,32 @@ impl PhiraLiveDashboard {
         let dpi = unsafe { get_internal_gl() }
             .quad_context
             .dpi_scale()
-            .clamp(1.0, 3.0);
+            .clamp(1.0, 4.0);
 
-        #[cfg(target_os = "windows")]
-        miniquad::native::windows::set_custom_titlebar_metrics(
+        #[cfg(any(
+            target_os = "windows",
+            target_os = "macos",
+            all(target_os = "linux", not(target_env = "ohos"))
+        ))]
+        miniquad::native::custom_chrome::set_metrics(
             (TITLEBAR_H * dpi).round() as i32,
-            (CAPTION_TOTAL_W * dpi).round() as i32,
+            if cfg!(target_os = "macos") {
+                0
+            } else {
+                (CAPTION_TOTAL_W * dpi).round() as i32
+            },
         );
 
         let lw = win_w / dpi;
         let lh = win_h / dpi;
-        let (mx_p, my_p) = mouse_position();
-        let (mx, my) = (mx_p / dpi, my_p / dpi);
+        let (mx, my, clicked) = self.poll_pointer(dpi);
         self.poll_edit_modal_input();
-        let dialog_open = DIALOG.with(|d| d.borrow().is_some()) || self.edit_modal.is_some();
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
+        if self.show_bili_connect_confirm && is_key_pressed(KeyCode::Escape) {
+            self.show_bili_connect_confirm = false;
+        }
+        let dialog_open = DIALOG.with(|d| d.borrow().is_some())
+            || self.edit_modal.is_some()
+            || self.show_bili_connect_confirm;
 
         set_default_camera();
         clear_background(Color::from_rgba(8, 11, 18, 255));
@@ -502,13 +855,17 @@ impl PhiraLiveDashboard {
         self.draw_titlebar(&mut ui, &tb_ctx, fps);
 
         // 3. Responsive Split Workspace: Left Broadcast Stage + Right Director Dock
-        let dock_w = (lw * 0.28).clamp(336.0, 388.0);
-        let pad = 14.0;
+        let dock_w = if lw < 1020.0 {
+            (lw * 0.36).clamp(256.0, 360.0).min((lw - 200.0).max(240.0))
+        } else {
+            (lw * 0.28).clamp(336.0, 388.0)
+        };
+        let pad = if lw < 900.0 { 8.0 } else { 14.0 };
         let body_y = TITLEBAR_H + 10.0;
         let body_h = (lh - body_y - pad).max(160.0);
-        let dock_x = (lw - dock_w - pad).max(300.0);
+        let dock_x = (lw - dock_w - pad).max(200.0);
         let stage_x = pad;
-        let stage_w = (dock_x - stage_x - 12.0).max(240.0);
+        let stage_w = (dock_x - stage_x - 10.0).max(180.0);
 
         self.draw_broadcast_stage(&mut ui, &ctx, comp_tex, stage_x, body_y, stage_w, body_h);
         self.draw_director_dock(&mut ui, &ctx, dock_x, body_y, dock_w, body_h);
@@ -575,6 +932,102 @@ impl PhiraLiveDashboard {
             }
             if m_ctx.draw_button(&mut ui, ib_x + (bw + 8.0) * 2.0, by, bw, 28.0, "保存", false, true, 12.0) {
                 self.commit_edit_modal();
+            }
+        } else if self.show_bili_connect_confirm {
+            let m_ctx = LayoutCtx {
+                clicked,
+                ..ctx
+            };
+            ui.fill_rect(
+                m_ctx.rect(0.0, TITLEBAR_H, lw, (lh - TITLEBAR_H).max(1.0)),
+                Color::from_rgba(4, 7, 14, 188),
+            );
+            let mw = 468.0f32.min(lw - 28.0);
+            let mh = 276.0f32.min((lh - TITLEBAR_H - 24.0).max(220.0));
+            let mx0 = (lw - mw) * 0.5;
+            let my0 = TITLEBAR_H + ((lh - TITLEBAR_H) - mh) * 0.5;
+            m_ctx.draw_card(
+                &mut ui,
+                mx0,
+                my0,
+                mw,
+                mh,
+                Color::from_rgba(10, 16, 28, 250),
+                Color::from_rgba(92, 212, 255, 175),
+            );
+            ui.fill_rect(m_ctx.rect(mx0, my0, mw, 3.0), Color::from_rgba(78, 214, 255, 245));
+
+            let tx = mx0 + 18.0;
+            let tw = mw - 36.0;
+            let mut cy = my0 + 24.0;
+            ui.text("连接 B 站互动玩法说明")
+                .pos(m_ctx.ux(tx), m_ctx.uy(cy))
+                .anchor(0.0, 0.5)
+                .no_baseline()
+                .size(m_ctx.tsz(14.0))
+                .color(WHITE)
+                .draw_using(&BOLD_FONT);
+            cy += 24.0;
+
+            ui.text("数据说明")
+                .pos(m_ctx.ux(tx), m_ctx.uy(cy))
+                .anchor(0.0, 0.5)
+                .no_baseline()
+                .size(m_ctx.tsz(11.8))
+                .color(Color::from_rgba(110, 218, 255, 245))
+                .draw_using(&BOLD_FONT);
+            cy += 17.0;
+
+            for line in [
+                "使用默认中转服务时，身份码仅用于向哔哩哔哩开放平台代签开启会话，中转端不存储身份码；",
+                "中转端仅在内存中保存公开房间号、昵称及会话 ID 用于维持心跳与在线计数。",
+                "弹幕、礼物、SC 及点歌数据均由本机直连 B 站官方服务器，不经过中转端。",
+            ] {
+                ui.text(line)
+                    .pos(m_ctx.ux(tx), m_ctx.uy(cy))
+                    .anchor(0.0, 0.5)
+                    .no_baseline()
+                    .max_width(m_ctx.us(tw))
+                    .size(m_ctx.tsz(11.0))
+                    .color(Color::from_rgba(208, 222, 240, 238))
+                    .draw();
+                cy += 16.5;
+            }
+
+            cy += 10.0;
+            ui.text("免责声明")
+                .pos(m_ctx.ux(tx), m_ctx.uy(cy))
+                .anchor(0.0, 0.5)
+                .no_baseline()
+                .size(m_ctx.tsz(11.8))
+                .color(Color::from_rgba(255, 206, 108, 245))
+                .draw_using(&BOLD_FONT);
+            cy += 17.0;
+
+            for line in [
+                "PhiLive 为第三方工具，与哔哩哔哩官方无隶属关系；默认中转服务按现状提供，不保证持续可用，",
+                "因网络波动、平台规则或接口变更引起的中断与风险由使用者自行承担。",
+                "如需完全自托管，可在「高级设置」中替换中转地址或改用自有凭据直连。",
+            ] {
+                ui.text(line)
+                    .pos(m_ctx.ux(tx), m_ctx.uy(cy))
+                    .anchor(0.0, 0.5)
+                    .no_baseline()
+                    .max_width(m_ctx.us(tw))
+                    .size(m_ctx.tsz(11.0))
+                    .color(Color::from_rgba(208, 222, 240, 238))
+                    .draw();
+                cy += 16.5;
+            }
+
+            let by = my0 + mh - 44.0;
+            let bw = (tw - 10.0) * 0.5;
+            if m_ctx.draw_button(&mut ui, tx, by, bw, 30.0, "取消", false, false, 12.2) {
+                self.show_bili_connect_confirm = false;
+            }
+            if m_ctx.draw_button(&mut ui, tx + bw + 10.0, by, bw, 30.0, "同意并连接", false, true, 12.2) {
+                self.show_bili_connect_confirm = false;
+                send_or_execute_studio_command(StudioCommand::BiliConnect);
             }
         }
 
@@ -650,9 +1103,20 @@ impl PhiraLiveDashboard {
         );
 
         let cy = TITLEBAR_H * 0.5;
+        #[cfg(target_os = "macos")]
+        let mut x = 78.0;
+        #[cfg(not(target_os = "macos"))]
         let mut x = 16.0;
 
-        if let Some(icon) = self.icon_tex {
+        let icon_phys = (22.0 * ctx.dpi).round();
+        let chosen_icon = if icon_phys <= 32.0 {
+            self.icon_micro_tex.or(self.icon_medium_tex).or(self.icon_tex)
+        } else if icon_phys <= 72.0 {
+            self.icon_medium_tex.or(self.icon_tex)
+        } else {
+            self.icon_tex
+        };
+        if let Some(icon) = chosen_icon {
             let ir = ctx.rect(x, cy - 11.0, 22.0, 22.0);
             ui.fill_rect(ir, (icon, ir, ScaleType::Fit, WHITE));
             x += 30.0;
@@ -663,7 +1127,7 @@ impl PhiraLiveDashboard {
         x += 15.0;
 
         let tr = ui
-            .text("Phira Live Dashboard")
+            .text("PhiLive Dashboard")
             .pos(ctx.ux(x), ctx.uy(cy))
             .anchor(0.0, 0.5)
             .no_baseline()
@@ -684,31 +1148,45 @@ impl PhiraLiveDashboard {
             .draw_using(&PGR_FONT);
         x += pld_w + 14.0;
 
-        // Spout2 Live Telemetry Pill
+        // Live Telemetry Pill (and clickable PLS link in decoupled PLD mode)
+        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
         let max_pill_right = ctx.lw - CAPTION_TOTAL_W - 16.0;
+        #[cfg(not(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos")))))]
+        let max_pill_right = ctx.lw - 16.0;
         if x + 180.0 < max_pill_right {
-            let ready = is_spout_ready();
+            let is_remote = is_remote_studio_subscriber();
+            let pls_ep = connected_pls_endpoint();
+            let (plr_cnt, _pld_cnt) = remote_studio_counts();
+            let ready = if is_remote { pls_ep.is_some() } else { is_spout_ready() };
             let spout_fps = get_spout_fps();
-            let status_txt = format!(
-                "SPOUT2 · {}  |  {} FPS (UI {} FPS)",
-                get_status_label(),
-                spout_fps,
-                fps
-            );
+            let status_txt = if is_remote {
+                let pls_lbl = match pls_ep.as_deref() {
+                    Some(ep) => format!("PLS {ep} · PLR×{plr_cnt}"),
+                    None => "PLS 未连接 (点击填写 IP)".to_string(),
+                };
+                format!("{pls_lbl}  |  {}  |  {} FPS (UI {} FPS)", get_status_label(), spout_fps, fps)
+            } else {
+                format!("{}  |  {} FPS (UI {} FPS)", get_status_label(), spout_fps, fps)
+            };
             let measured = ui
                 .text(&status_txt)
                 .size(ctx.tsz(13.0))
                 .measure_using(&PGR_FONT);
             let txt_lw = (measured.w * ctx.win_w * 0.5) / ctx.dpi;
             let pill_w = (txt_lw + 32.0).min(max_pill_right - x);
+            let hov_pill = is_remote && ctx.hovered(x, cy - 12.0, pill_w, 24.0);
             ctx.draw_card(
                 ui,
                 x,
                 cy - 12.0,
                 pill_w,
                 24.0,
-                Color::from_rgba(10, 16, 26, 185),
-                Color::from_rgba(255, 255, 255, 24),
+                if hov_pill {
+                    Color::from_rgba(24, 42, 68, 210)
+                } else {
+                    Color::from_rgba(10, 16, 26, 185)
+                },
+                Color::from_rgba(255, 255, 255, if hov_pill { 56 } else { 24 }),
             );
             let dot_col = if ready {
                 Color::from_rgba(82, 236, 154, 248)
@@ -724,75 +1202,79 @@ impl PhiraLiveDashboard {
                 .size(ctx.tsz(13.0))
                 .color(Color::from_rgba(216, 230, 248, 240))
                 .draw_using(&PGR_FONT);
-        }
-
-        // Right Custom Windows 11 Caption Buttons: Minimize `─`, Maximize/Restore `□`, Close `×`
-        let bx_min = ctx.lw - CAPTION_TOTAL_W;
-        let bx_max = bx_min + CAPTION_BTN_W;
-        let bx_cls = bx_max + CAPTION_BTN_W;
-
-        let hov_min = ctx.hovered(bx_min, 0.0, CAPTION_BTN_W, TITLEBAR_H);
-        let hov_max = ctx.hovered(bx_max, 0.0, CAPTION_BTN_W, TITLEBAR_H);
-        let hov_cls = ctx.hovered(bx_cls, 0.0, CAPTION_BTN_W, TITLEBAR_H);
-
-        if hov_min {
-            ui.fill_rect(
-                ctx.rect(bx_min, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
-                Color::from_rgba(255, 255, 255, 24),
-            );
-            if ctx.clicked {
-                #[cfg(target_os = "windows")]
-                miniquad::native::windows::window_minimize();
-            }
-        }
-        if hov_max {
-            ui.fill_rect(
-                ctx.rect(bx_max, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
-                Color::from_rgba(255, 255, 255, 24),
-            );
-            if ctx.clicked {
-                #[cfg(target_os = "windows")]
-                miniquad::native::windows::window_toggle_maximize();
-            }
-        }
-        if hov_cls {
-            ui.fill_rect(
-                ctx.rect(bx_cls, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
-                Color::from_rgba(232, 17, 35, 238),
-            );
-            if ctx.clicked {
-                #[cfg(target_os = "windows")]
-                miniquad::native::windows::window_close();
+            if hov_pill && ctx.clicked {
+                self.edit_modal = Some(PldEditModal {
+                    title: "连接 PLS 地址 (留空恢复自动发现)".to_string(),
+                    value: get_studio_target_server().unwrap_or_default(),
+                    max_chars: 64,
+                    target: PldEditTarget::PlsAddress,
+                });
             }
         }
 
-        let ico_col = Color::from_rgba(236, 242, 252, 238);
-        // Minimize icon (`─`)
-        ui.fill_rect(
-            ctx.rect(bx_min + CAPTION_BTN_W * 0.5 - 5.0, cy - 0.6, 10.0, 1.25),
-            ico_col,
-        );
+        #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
+        {
+            // Right Custom Caption Buttons: Minimize `─`, Maximize/Restore `□`, Close `×`
+            let bx_min = ctx.lw - CAPTION_TOTAL_W;
+            let bx_max = bx_min + CAPTION_BTN_W;
+            let bx_cls = bx_max + CAPTION_BTN_W;
 
-        // Maximize / Restore icon
-        #[cfg(target_os = "windows")]
-        let is_max = miniquad::native::windows::window_is_maximized();
-        #[cfg(not(target_os = "windows"))]
-        let is_max = false;
+            let hov_min = ctx.hovered(bx_min, 0.0, CAPTION_BTN_W, TITLEBAR_H);
+            let hov_max = ctx.hovered(bx_max, 0.0, CAPTION_BTN_W, TITLEBAR_H);
+            let hov_cls = ctx.hovered(bx_cls, 0.0, CAPTION_BTN_W, TITLEBAR_H);
 
-        let mcx = bx_max + CAPTION_BTN_W * 0.5;
-        if is_max {
-            // Double overlapping hollow squares (Restore)
-            ctx.stroke_box(ui, mcx - 3.0, cy - 5.0, 8.0, 8.0, 1.15, Color::from_rgba(220, 230, 245, 195));
-            ui.fill_rect(ctx.rect(mcx - 5.0, cy - 3.0, 8.0, 8.0), Color::from_rgba(12, 16, 26, 245));
-            ctx.stroke_box(ui, mcx - 5.0, cy - 3.0, 8.0, 8.0, 1.2, ico_col);
-        } else {
-            ctx.stroke_box(ui, mcx - 5.0, cy - 5.0, 10.0, 10.0, 1.2, ico_col);
+            if hov_min {
+                ui.fill_rect(
+                    ctx.rect(bx_min, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
+                    Color::from_rgba(255, 255, 255, 24),
+                );
+                if ctx.clicked {
+                    miniquad::native::custom_chrome::minimize();
+                }
+            }
+            if hov_max {
+                ui.fill_rect(
+                    ctx.rect(bx_max, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
+                    Color::from_rgba(255, 255, 255, 24),
+                );
+                if ctx.clicked {
+                    miniquad::native::custom_chrome::toggle_maximize();
+                }
+            }
+            if hov_cls {
+                ui.fill_rect(
+                    ctx.rect(bx_cls, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
+                    Color::from_rgba(232, 17, 35, 238),
+                );
+                if ctx.clicked {
+                    miniquad::native::custom_chrome::close();
+                }
+            }
+
+            let ico_col = Color::from_rgba(236, 242, 252, 238);
+            // Minimize icon (`─`)
+            ui.fill_rect(
+                ctx.rect(bx_min + CAPTION_BTN_W * 0.5 - 5.0, cy - 0.6, 10.0, 1.25),
+                ico_col,
+            );
+
+            // Maximize / Restore icon
+            let is_max = miniquad::native::custom_chrome::is_maximized();
+            let mcx = bx_max + CAPTION_BTN_W * 0.5;
+            if is_max {
+                // Double overlapping hollow squares (Restore)
+                ctx.stroke_box(ui, mcx - 3.0, cy - 5.0, 8.0, 8.0, 1.15, Color::from_rgba(220, 230, 245, 195));
+                ui.fill_rect(ctx.rect(mcx - 5.0, cy - 3.0, 8.0, 8.0), Color::from_rgba(12, 16, 26, 245));
+                ctx.stroke_box(ui, mcx - 5.0, cy - 3.0, 8.0, 8.0, 1.2, ico_col);
+            } else {
+                ctx.stroke_box(ui, mcx - 5.0, cy - 5.0, 10.0, 10.0, 1.2, ico_col);
+            }
+
+            // Close icon (`×` via crisp diagonal lines)
+            let ccx = bx_cls + CAPTION_BTN_W * 0.5;
+            let cls_col = if hov_cls { WHITE } else { ico_col };
+            ctx.draw_diag_cross(ui, ccx, cy, 4.8, 1.35, cls_col);
         }
-
-        // Close icon (`×` via crisp diagonal lines)
-        let ccx = bx_cls + CAPTION_BTN_W * 0.5;
-        let cls_col = if hov_cls { WHITE } else { ico_col };
-        ctx.draw_diag_cross(ui, ccx, cy, 4.8, 1.35, cls_col);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -842,7 +1324,9 @@ impl PhiraLiveDashboard {
             .draw_using(&BOLD_FONT);
         let sub_x = ctx.inv_ux(tr.right()) + 10.0;
         if sub_x + 150.0 < sx + sw - 180.0 {
-            ui.text("3072 × 2160 · 2× SSAA")
+            let (cw, ch) = (comp_tex.width().round() as u32, comp_tex.height().round() as u32);
+            let ssaa_lbl = if cw >= 3000 { "2× SSAA" } else { "1× SSAA" };
+            ui.text(format!("{cw} × {ch} · {ssaa_lbl}"))
                 .pos(ctx.ux(sub_x), ctx.uy(hcy))
                 .anchor(0.0, 0.5)
                 .no_baseline()
@@ -863,8 +1347,8 @@ impl PhiraLiveDashboard {
             self.show_guides = !self.show_guides;
         }
         if ctx.draw_button(ui, copy_x, by, btn_copy_w, btn_h, "复制源名", false, false, 12.0) {
-            copy_text_to_clipboard("PhiraLive");
-            push_director_toast("已复制 Spout2 源名: PhiraLive", ToastKind::Ok);
+            copy_text_to_clipboard("PhiLive");
+            push_director_toast("已复制 Spout2 源名: PhiLive", ToastKind::Ok);
         }
 
         // Aspect-locked 3072:2160 (64:45) live broadcast monitor viewport
@@ -917,10 +1401,10 @@ impl PhiraLiveDashboard {
             };
             draw_tag(ui, vx + 8.0, vy + 8.0, "PLT · 3072×400");
             draw_tag(ui, vx + 8.0, seam_y + 8.0, "PLM · 768×1760");
-            draw_tag(ui, seam_x + 8.0, seam_y + 8.0, "PL · 2304×1760");
+            draw_tag(ui, seam_x + 8.0, seam_y + 8.0, "PLG · 2304×1760");
         }
 
-        // Interactive click-through on PLM player rows (left) and PL settlement standings (right) in Tournament Mode!
+        // Interactive click-through on PLM player rows (left) and PLG settlement standings (right) in Tournament Mode!
         if ctx.clicked
             && host_tournament_mode()
             && ctx.mx >= vx
@@ -933,7 +1417,7 @@ impl PhiraLiveDashboard {
                 let plm_y = (rel_y * 1760.0).round() as i32;
                 if let Some((slot, peer_ip)) = crate::meta_window::hit_test_tournament_y(plm_y) {
                     let letter = (b'A' + (slot % 26)) as char;
-                    set_active_hub_slot(slot);
+                    send_or_execute_studio_command(StudioCommand::SetActiveHubSlot(slot));
                     push_director_toast(
                         format!("监看切屏: 当前主画面展示 {letter} ({peer_ip})"),
                         ToastKind::Info,
@@ -954,13 +1438,13 @@ impl PhiraLiveDashboard {
                     };
                     if let Some(slot) = picked_slot {
                         let letter = (b'A' + (slot % 26)) as char;
-                        set_active_hub_slot(slot);
+                        send_or_execute_studio_command(StudioCommand::SetActiveHubSlot(slot));
                         push_director_toast(format!("主焦点切换至席位 {letter}"), ToastKind::Info);
                     }
                 }
             } else if crate::mirror::is_tournament_in_settlement() {
                 let pl_x = ((ctx.mx - seam_x) / (vx + vw - seam_x).max(1.0)) * 2.0 - 1.0;
-                let top = crate::spout_out::PL_H as f32 / PL_W as f32;
+                let top = PLG_H as f32 / PLG_W as f32;
                 let pl_y = (((ctx.my - seam_y) / (vy + vh - seam_y).max(1.0)) * 2.0 - 1.0) * top;
                 if (0.298..=0.892).contains(&pl_x) {
                     if let Some(snap) =
@@ -977,7 +1461,7 @@ impl PhiraLiveDashboard {
                             for (i, p) in snap.standings.iter().take(8).enumerate() {
                                 let ry = list_top + i as f32 * (row_h + row_gap);
                                 if pl_y >= ry && pl_y <= ry + row_h {
-                                    set_active_hub_slot(p.slot);
+                                    send_or_execute_studio_command(StudioCommand::SetActiveHubSlot(p.slot));
                                     push_director_toast(
                                         format!(
                                             "结算切屏: 当前展示席位 {} ({})",
@@ -1018,24 +1502,35 @@ impl PhiraLiveDashboard {
         let iw = dw - 28.0;
         let mut y = dy + 14.0;
 
-        // ===== SECTION 1: Single Composite Spout2 Output =====
+        // ===== SECTION 1: Output & Local Monitor =====
         ctx.draw_section_label(ui, ix, y + 8.0, "画面输出", "");
         y += 24.0;
 
         let half_w = (iw - 8.0) * 0.5;
-        if ctx.draw_button(
-            ui,
-            ix,
-            y,
-            iw,
-            28.0,
-            "Spout2: PhiraLive",
-            false,
-            false,
-            11.5,
-        ) {
-            copy_text_to_clipboard("PhiraLive");
-            push_director_toast("已复制 Spout2 源名", ToastKind::Ok);
+        let out_src_lbl = if cfg!(target_os = "macos") {
+            "Syphon: PhiLive"
+        } else if cfg!(target_os = "windows") {
+            "Spout2: PhiLive"
+        } else {
+            "PLR: PhiLive"
+        };
+        if studio_node_role() == StudioNodeRole::Dashboard {
+            if ctx.draw_button(ui, ix, y, half_w, 28.0, out_src_lbl, false, false, 11.5) {
+                copy_text_to_clipboard("PhiLive");
+                push_director_toast("已复制源名: PhiLive", ToastKind::Ok);
+            }
+            let mon_on = pld_monitor_audio_enabled();
+            let mon_lbl = if mon_on { "本地监听: 开" } else { "本地监听: 静音" };
+            if ctx.draw_button(ui, ix + half_w + 8.0, y, half_w, 28.0, mon_lbl, mon_on, false, 11.5) {
+                let next = toggle_pld_monitor_audio();
+                push_director_toast(
+                    if next { "已开启 PLD 本地监听" } else { "已静音 PLD 本地监听" },
+                    ToastKind::Info,
+                );
+            }
+        } else if ctx.draw_button(ui, ix, y, iw, 28.0, out_src_lbl, false, false, 11.5) {
+            copy_text_to_clipboard("PhiLive");
+            push_director_toast("已复制源名: PhiLive", ToastKind::Ok);
         }
         y += 35.0;
 
@@ -1048,15 +1543,13 @@ impl PhiraLiveDashboard {
 
         let is_tm = host_tournament_mode();
         if ctx.draw_button(ui, ix, y, half_w, 29.0, "普通模式", !is_tm, false, 12.5) && is_tm {
-            set_host_tournament_mode(false);
-            push_director_toast("已切换为普通模式", ToastKind::Info);
+            send_or_execute_studio_command(StudioCommand::SetTournamentMode(false));
         }
         if ctx.draw_button(ui, ix + half_w + 8.0, y, half_w, 29.0, "赛事模式", is_tm, false, 12.5)
             && !is_tm
         {
             self.valid_ips = get_valid_lan_ips();
-            set_host_tournament_mode(true);
-            push_director_toast("已切换为赛事模式", ToastKind::Ok);
+            send_or_execute_studio_command(StudioCommand::SetTournamentMode(true));
         }
         y += 37.0;
 
@@ -1152,15 +1645,14 @@ impl PhiraLiveDashboard {
                     let cur_jm = host_tournament_judge_mode();
                     let tri_w = (iw - 12.0) / 3.0;
                     let modes = [
-                        (crate::config::JudgeMode::Default, "默认"),
-                        (crate::config::JudgeMode::Phigros, "Phigros"),
-                        (crate::config::JudgeMode::Challenge, "课题模式"),
+                        (crate::config::JudgeMode::Default, 0u8, "默认"),
+                        (crate::config::JudgeMode::Phigros, 1u8, "Phigros"),
+                        (crate::config::JudgeMode::Challenge, 2u8, "课题模式"),
                     ];
-                    for (mi, (m, lbl)) in modes.iter().enumerate() {
+                    for (mi, (m, raw_m, lbl)) in modes.iter().enumerate() {
                         let bx = ix + mi as f32 * (tri_w + 6.0);
                         if ctx.draw_button(ui, bx, y, tri_w, 25.0, lbl, cur_jm == *m, false, 11.5) && cur_jm != *m {
-                            set_host_tournament_judge_mode(*m);
-                            push_director_toast(format!("已切换赛事判定: {lbl}"), ToastKind::Ok);
+                            send_or_execute_studio_command(StudioCommand::SetTournamentJudgeMode(*raw_m));
                         }
                     }
                     y += 31.0;
@@ -1181,7 +1673,7 @@ impl PhiraLiveDashboard {
                     ctx.draw_section_label(ui, ix, y + 7.0, &dev_hdr, "");
                     if ctx.draw_button(ui, ix + iw - 66.0, y - 3.0, 66.0, 21.0, "重置总分", false, false, 10.5)
                     {
-                        reset_tournament_total_scores();
+                        send_or_execute_studio_command(StudioCommand::ResetTournamentTotalScores);
                     }
                     y += 23.0;
 
@@ -1190,7 +1682,7 @@ impl PhiraLiveDashboard {
                     let max_vis = ((list_avail_h / (row_h + 4.0)).floor() as usize).clamp(1, 10);
 
                     if ctx.hovered(ix, y, iw, list_avail_h) {
-                        let (_, wy) = mouse_wheel();
+                        let wy = self.effective_wheel_y();
                         if wy > 0.1 {
                             self.roster_scroll = self.roster_scroll.saturating_sub(1);
                         } else if wy < -0.1 && self.roster_scroll + max_vis < clients.len() {
@@ -1260,7 +1752,9 @@ impl PhiraLiveDashboard {
                                 12.0,
                             );
                             if seat_clicked {
-                                cycle_hub_client_slot(&client.client_id);
+                                send_or_execute_studio_command(StudioCommand::CycleHubClientSlot {
+                                    client_id: client.client_id.clone(),
+                                });
                             }
 
                             // [Team] click to cycle 个人 / 红 / 蓝
@@ -1281,7 +1775,9 @@ impl PhiraLiveDashboard {
                                 .color(WHITE)
                                 .draw();
                             if hov_tm && ctx.clicked {
-                                cycle_hub_client_team(&client.client_id);
+                                send_or_execute_studio_command(StudioCommand::CycleHubClientTeam {
+                                    client_id: client.client_id.clone(),
+                                });
                             }
 
                             // Ready dot + Player Name (or IP) + [改名]
@@ -1365,7 +1861,7 @@ impl PhiraLiveDashboard {
                                 .draw_using(&PGR_FONT);
 
                             if hov_row && ctx.clicked && !seat_clicked && !hov_tm && !edit_clicked {
-                                set_active_hub_slot(client.slot);
+                                send_or_execute_studio_command(StudioCommand::SetActiveHubSlot(client.slot));
                                 push_director_toast(
                                     format!("已切屏至席位 {letter} ({})", client.display_label()),
                                     ToastKind::Info,
@@ -1392,9 +1888,7 @@ impl PhiraLiveDashboard {
                         if ctx.draw_button(ui, fx, y, fw, 26.0, flbl, match_sum.format == *fval, false, 11.5)
                             && match_sum.format != *fval
                         {
-                            set_tournament_format(*fval);
-                            hub_broadcast_tournament_sync();
-                            push_director_toast(format!("已切换赛制: {}", fval.label()), ToastKind::Ok);
+                            send_or_execute_studio_command(StudioCommand::SetTournamentFormat(*fval));
                         }
                     }
                     y += 34.0;
@@ -1403,9 +1897,7 @@ impl PhiraLiveDashboard {
                     ctx.draw_section_label(ui, ix, y + 7.0, "大比分", "");
                     if ctx.draw_button(ui, ix + iw - 68.0, y - 3.0, 68.0, 21.0, "重置比分", false, false, 10.5)
                     {
-                        reset_series_scores();
-                        hub_broadcast_tournament_sync();
-                        push_director_toast("已重置大比分", ToastKind::Info);
+                        send_or_execute_studio_command(StudioCommand::ResetSeriesScores);
                     }
                     y += 23.0;
 
@@ -1458,12 +1950,10 @@ impl PhiraLiveDashboard {
 
                     let sy = y + 37.0;
                     if ctx.draw_button(ui, ix + 8.0, sy, 28.0, 24.0, "-", false, false, 13.0) {
-                        adjust_series_wins(1, -1);
-                        hub_broadcast_tournament_sync();
+                        send_or_execute_studio_command(StudioCommand::AdjustSeriesWins { team: 1, delta: -1 });
                     }
                     if ctx.draw_button(ui, ix + 40.0, sy, 28.0, 24.0, "+", false, false, 13.0) {
-                        adjust_series_wins(1, 1);
-                        hub_broadcast_tournament_sync();
+                        send_or_execute_studio_command(StudioCommand::AdjustSeriesWins { team: 1, delta: 1 });
                     }
                     let score_mid = format!("{}   :   {}", match_sum.red_wins, match_sum.blue_wins);
                     ui.text(score_mid)
@@ -1474,16 +1964,14 @@ impl PhiraLiveDashboard {
                         .color(Color::from_rgba(250, 218, 118, 255))
                         .draw_using(&PGR_FONT);
                     if ctx.draw_button(ui, ix + iw - 68.0, sy, 28.0, 24.0, "-", false, false, 13.0) {
-                        adjust_series_wins(2, -1);
-                        hub_broadcast_tournament_sync();
+                        send_or_execute_studio_command(StudioCommand::AdjustSeriesWins { team: 2, delta: -1 });
                     }
                     if ctx.draw_button(ui, ix + iw - 36.0, sy, 28.0, 24.0, "+", false, false, 13.0) {
-                        adjust_series_wins(2, 1);
-                        hub_broadcast_tournament_sync();
+                        send_or_execute_studio_command(StudioCommand::AdjustSeriesWins { team: 2, delta: 1 });
                     }
                     y += 76.0;
 
-                    // 3. Multi-View Broadcast Switcher (Always 1 Spout2 output)
+                    // 3. Multi-View Broadcast Switcher
                     ctx.draw_section_label(ui, ix, y + 7.0, "播出画面", "");
                     y += 22.0;
                     let vmodes = [
@@ -1497,8 +1985,7 @@ impl PhiraLiveDashboard {
                         if ctx.draw_button(ui, vx_b, y, vw_btn, 28.0, vlbl, match_sum.view_mode == *vm, false, 12.0)
                             && match_sum.view_mode != *vm
                         {
-                            set_view_mode(*vm);
-                            push_director_toast(format!("已切换播出画面: {}", vm.label()), ToastKind::Ok);
+                            send_or_execute_studio_command(StudioCommand::SetViewMode(*vm));
                         }
                     }
                     y += 35.0;
@@ -1513,7 +2000,7 @@ impl PhiraLiveDashboard {
                                 let bx = ix + si as f32 * (sw + 5.0);
                                 if ctx.draw_button(ui, bx, y, sw, 26.0, &format!("机位 {ch}"), active_slot == sl, false, 11.5)
                                 {
-                                    set_active_hub_slot(sl);
+                                    send_or_execute_studio_command(StudioCommand::SetActiveHubSlot(sl));
                                 }
                             }
                             y += 34.0;
@@ -1528,10 +2015,10 @@ impl PhiraLiveDashboard {
                                 if nl == dr {
                                     nl = (nl + 1) % 6;
                                 }
-                                set_dual_slots(nl, dr);
+                                send_or_execute_studio_command(StudioCommand::SetDualSlots { left: nl, right: dr });
                             }
                             if ctx.draw_button(ui, ix + bw3 + 6.0, y, bw3, 27.0, "左右互换", false, false, 11.5) {
-                                set_dual_slots(dr, dl);
+                                send_or_execute_studio_command(StudioCommand::SetDualSlots { left: dr, right: dl });
                             }
                             if ctx.draw_button(ui, ix + (bw3 + 6.0) * 2.0, y, bw3, 27.0, &format!("右屏: {cr}"), false, false, 11.5)
                             {
@@ -1539,7 +2026,7 @@ impl PhiraLiveDashboard {
                                 if nr == dl {
                                     nr = (nr + 1) % 6;
                                 }
-                                set_dual_slots(dl, nr);
+                                send_or_execute_studio_command(StudioCommand::SetDualSlots { left: dl, right: nr });
                             }
                             y += 35.0;
                         }
@@ -1570,11 +2057,7 @@ impl PhiraLiveDashboard {
                     if y + 28.0 < content_bot
                         && ctx.draw_button(ui, ix, y, iw, 28.0, sh_lbl, sh, false, 11.5)
                     {
-                        let next = toggle_host_shader_enabled();
-                        push_director_toast(
-                            if next { "屏元着色器已开启" } else { "屏元着色器已关闭" },
-                            if next { ToastKind::Ok } else { ToastKind::Info },
-                        );
+                        send_or_execute_studio_command(StudioCommand::ToggleHostShader);
                     }
                 }
                 TournamentDockTab::PoolBp => {
@@ -1593,6 +2076,11 @@ impl PhiraLiveDashboard {
                         11.5,
                     ) && !imp_busy
                     {
+                        #[cfg(target_env = "ohos")]
+                        {
+                            self.importing_pool.store(true, Ordering::SeqCst);
+                            crate::scene::request_file("_pld_pool");
+                        }
                         #[cfg(not(any(
                             target_os = "android",
                             target_os = "ios",
@@ -1604,12 +2092,15 @@ impl PhiraLiveDashboard {
                             let flag = Arc::clone(&self.importing_pool);
                             std::thread::spawn(move || {
                                 if let Some(paths) = rfd::FileDialog::new()
-                                    .add_filter("Phira Chart", &["pez", "zip"])
+                                    .add_filter("PhiLive Chart", &["pez", "zip"])
                                     .pick_files()
                                 {
-                                    match host_tournament_import_pool_zips(paths) {
-                                        Ok(n) => push_director_toast(format!("已导入 {n} 张谱面至图池"), ToastKind::Ok),
-                                        Err(e) => push_director_toast(format!("导入失败: {e}"), ToastKind::Warn),
+                                    let zips: Vec<Vec<u8>> = paths
+                                        .into_iter()
+                                        .filter_map(|p| std::fs::read(p).ok())
+                                        .collect();
+                                    if !zips.is_empty() {
+                                        send_or_execute_studio_command(StudioCommand::UploadPoolZips { zips });
                                     }
                                 }
                                 flag.store(false, Ordering::SeqCst);
@@ -1617,14 +2108,10 @@ impl PhiraLiveDashboard {
                         }
                     }
                     if ctx.draw_button(ui, ix + w_imp + 4.0, y, 64.0, 27.0, "重置BP", false, false, 11.0) {
-                        reset_pool_statuses();
-                        hub_broadcast_tournament_sync();
-                        push_director_toast("已重置图池全部 Ban/Pick 状态", ToastKind::Info);
+                        send_or_execute_studio_command(StudioCommand::ResetPoolStatuses);
                     }
                     if ctx.draw_button(ui, ix + w_imp + 72.0, y, 50.0, 27.0, "清空", false, false, 11.0) {
-                        clear_pool();
-                        hub_broadcast_tournament_sync();
-                        push_director_toast("已清空赛事图池", ToastKind::Info);
+                        send_or_execute_studio_command(StudioCommand::ClearPool);
                     }
                     y += 33.0;
 
@@ -1653,23 +2140,23 @@ impl PhiraLiveDashboard {
 
                     let b4 = (iw - 12.0) / 4.0;
                     if ctx.draw_button(ui, ix, y, b4, 24.0, "红先BP", false, false, 10.5) {
-                        start_standard_bp(1);
-                        hub_broadcast_tournament_sync();
+                        send_or_execute_studio_command(StudioCommand::StartStandardBp { first_team: 1 });
                     }
                     if ctx.draw_button(ui, ix + b4 + 4.0, y, b4, 24.0, "蓝先BP", false, false, 10.5) {
-                        start_standard_bp(2);
-                        hub_broadcast_tournament_sync();
+                        send_or_execute_studio_command(StudioCommand::StartStandardBp { first_team: 2 });
                     }
                     let is_free_pick = match_sum
                         .current_turn
                         .is_some_and(|t| t.team == 0 && t.slot.is_none() && t.is_pick);
                     if ctx.draw_button(ui, ix + (b4 + 4.0) * 2.0, y, b4, 24.0, "自由选图", is_free_pick, false, 10.5) {
-                        assign_bp_turn(0, None, true);
-                        hub_broadcast_tournament_sync();
+                        send_or_execute_studio_command(StudioCommand::AssignBpTurn {
+                            team: 0,
+                            slot: None,
+                            is_pick: true,
+                        });
                     }
                     if ctx.draw_button(ui, ix + (b4 + 4.0) * 3.0, y, b4, 24.0, "停止", false, false, 10.5) {
-                        clear_bp_turn();
-                        hub_broadcast_tournament_sync();
+                        send_or_execute_studio_command(StudioCommand::ClearBpTurn);
                     }
                     y += 28.0;
 
@@ -1686,8 +2173,11 @@ impl PhiraLiveDashboard {
                             .current_turn
                             .is_some_and(|t| t.team == *qtm && t.is_pick == *qpick && t.slot.is_none());
                         if ctx.draw_button(ui, qx, y, b5, 24.0, qlbl, is_cur, false, 10.5) {
-                            assign_bp_turn(*qtm, None, *qpick);
-                            hub_broadcast_tournament_sync();
+                            send_or_execute_studio_command(StudioCommand::AssignBpTurn {
+                                team: *qtm,
+                                slot: None,
+                                is_pick: *qpick,
+                            });
                         }
                     }
                     let auto_lbl = if match_sum.auto_dispatch_pick {
@@ -1706,11 +2196,7 @@ impl PhiraLiveDashboard {
                         false,
                         10.0,
                     ) {
-                        let on = toggle_auto_dispatch_pick();
-                        push_director_toast(
-                            if on { "自动下发: 开" } else { "自动下发: 关" },
-                            ToastKind::Info,
-                        );
+                        send_or_execute_studio_command(StudioCommand::ToggleAutoDispatchPick);
                     }
                     y += 30.0;
 
@@ -1720,7 +2206,7 @@ impl PhiraLiveDashboard {
                     let max_vis = ((list_h / (row_h + 4.0)).floor() as usize).clamp(1, 10);
 
                     if ctx.hovered(ix, y, iw, list_h) {
-                        let (_, wy) = mouse_wheel();
+                        let wy = self.effective_wheel_y();
                         if wy > 0.1 {
                             self.pool_scroll = self.pool_scroll.saturating_sub(1);
                         } else if wy < -0.1 && self.pool_scroll + max_vis < pool_items.len() {
@@ -1842,17 +2328,16 @@ impl PhiraLiveDashboard {
                             // Right action buttons: [下发] [Ban/解] [×]
                             if ctx.draw_button(ui, btns_left, rcy - 10.5, 36.0, 21.0, "下发", is_picked, false, 10.0)
                             {
-                                set_pool_item_status_manual(
-                                    &entry.chart_key,
-                                    PoolItemStatus::Picked {
+                                send_or_execute_studio_command(StudioCommand::SetPoolItemStatus {
+                                    chart_key: entry.chart_key.clone(),
+                                    status: PoolItemStatus::Picked {
                                         by_team: 0,
                                         by_name: "导播".to_string(),
                                     },
-                                );
-                                hub_broadcast_tournament_sync();
-                                if let Err(e) = host_tournament_dispatch_pool_key(&entry.chart_key) {
-                                    push_director_toast(format!("下发失败: {e}"), ToastKind::Warn);
-                                }
+                                });
+                                send_or_execute_studio_command(StudioCommand::DispatchPoolKey {
+                                    chart_key: entry.chart_key.clone(),
+                                });
                             }
                             let ban_lbl = if matches!(entry.status, PoolItemStatus::Available) {
                                 "禁"
@@ -1869,13 +2354,16 @@ impl PhiraLiveDashboard {
                                 } else {
                                     PoolItemStatus::Available
                                 };
-                                set_pool_item_status_manual(&entry.chart_key, next_st);
-                                hub_broadcast_tournament_sync();
+                                send_or_execute_studio_command(StudioCommand::SetPoolItemStatus {
+                                    chart_key: entry.chart_key.clone(),
+                                    status: next_st,
+                                });
                             }
                             if ctx.draw_button(ui, btns_left + 74.0, rcy - 10.5, 23.0, 21.0, "×", false, false, 11.0)
                             {
-                                remove_pool_item(&entry.chart_key);
-                                hub_broadcast_tournament_sync();
+                                send_or_execute_studio_command(StudioCommand::RemovePoolItem {
+                                    chart_key: entry.chart_key.clone(),
+                                });
                             }
 
                             y += row_h + 4.0;
@@ -1891,7 +2379,7 @@ impl PhiraLiveDashboard {
                 let is_p = host_tournament_is_paused();
                 let p_lbl = if is_p { "继续比赛" } else { "暂停比赛" };
                 if ctx.draw_button(ui, ix, cur_ay, half_w, 28.0, p_lbl, is_p, false, 12.0) {
-                    host_tournament_toggle_pause();
+                    send_or_execute_studio_command(StudioCommand::TournamentTogglePause);
                 }
                 if ctx.draw_button(
                     ui,
@@ -1904,7 +2392,7 @@ impl PhiraLiveDashboard {
                     false,
                     11.5,
                 ) {
-                    host_tournament_abort_match();
+                    send_or_execute_studio_command(StudioCommand::TournamentAbortMatch);
                 }
                 cur_ay += 33.0;
             } else if in_settlement {
@@ -1915,11 +2403,11 @@ impl PhiraLiveDashboard {
                 };
                 let w_next = iw - 96.0;
                 if ctx.draw_button(ui, ix, cur_ay, w_next, 28.0, next_lbl, true, false, 11.5) {
-                    crate::mirror::host_tournament_finish_settlement();
+                    send_or_execute_studio_command(StudioCommand::TournamentFinishSettlement);
                 }
                 if ctx.draw_button(ui, ix + w_next + 6.0, cur_ay, 90.0, 28.0, "重赛本局", false, false, 11.5)
                 {
-                    host_tournament_remake_round();
+                    send_or_execute_studio_command(StudioCommand::TournamentRemakeRound);
                 }
                 cur_ay += 33.0;
             }
@@ -1934,13 +2422,18 @@ impl PhiraLiveDashboard {
                 let disp_lbl = format!("下发选定: [{}] {}", pe.tag, pe.title);
                 if ctx.draw_button(ui, ix, cur_ay, w_disp, 30.0, &disp_lbl, true, false, 11.5) && !pick_busy
                 {
-                    if let Err(e) = host_tournament_dispatch_pool_key(&pe.chart_key) {
-                        push_director_toast(format!("下发失败: {e}"), ToastKind::Warn);
-                    }
+                    send_or_execute_studio_command(StudioCommand::DispatchPoolKey {
+                        chart_key: pe.chart_key.clone(),
+                    });
                 }
                 if ctx.draw_button(ui, ix + w_disp + 6.0, cur_ay, 78.0, 30.0, "自选.pez", false, false, 11.0)
                     && !pick_busy
                 {
+                    #[cfg(target_env = "ohos")]
+                    {
+                        self.picking_chart.store(true, Ordering::SeqCst);
+                        crate::scene::request_file("_pld_chart");
+                    }
                     #[cfg(not(any(
                         target_os = "android",
                         target_os = "ios",
@@ -1952,11 +2445,13 @@ impl PhiraLiveDashboard {
                         let flag = Arc::clone(&self.picking_chart);
                         std::thread::spawn(move || {
                             if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Phira Chart", &["pez", "zip"])
+                                .add_filter("PhiLive Chart", &["pez", "zip"])
                                 .pick_file()
                             {
-                                if let Err(err) = host_tournament_select_chart_from_zip(path) {
-                                    push_director_toast(format!("赛事谱面加载失败: {err}"), ToastKind::Warn);
+                                if let Ok(zip_bytes) = std::fs::read(path) {
+                                    send_or_execute_studio_command(
+                                        StudioCommand::UploadTournamentChartZip { zip_bytes },
+                                    );
                                 }
                             }
                             flag.store(false, Ordering::SeqCst);
@@ -1973,6 +2468,11 @@ impl PhiraLiveDashboard {
                 };
                 if ctx.draw_button(ui, ix, cur_ay, iw, 30.0, &pick_lbl, false, false, 12.0) && !pick_busy
                 {
+                    #[cfg(target_env = "ohos")]
+                    {
+                        self.picking_chart.store(true, Ordering::SeqCst);
+                        crate::scene::request_file("_pld_chart");
+                    }
                     #[cfg(not(any(
                         target_os = "android",
                         target_os = "ios",
@@ -1984,11 +2484,13 @@ impl PhiraLiveDashboard {
                         let flag = Arc::clone(&self.picking_chart);
                         std::thread::spawn(move || {
                             if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Phira Chart", &["pez", "zip"])
+                                .add_filter("PhiLive Chart", &["pez", "zip"])
                                 .pick_file()
                             {
-                                if let Err(err) = host_tournament_select_chart_from_zip(path) {
-                                    push_director_toast(format!("赛事谱面加载失败: {err}"), ToastKind::Warn);
+                                if let Ok(zip_bytes) = std::fs::read(path) {
+                                    send_or_execute_studio_command(
+                                        StudioCommand::UploadTournamentChartZip { zip_bytes },
+                                    );
                                 }
                             }
                             flag.store(false, Ordering::SeqCst);
@@ -2013,48 +2515,750 @@ impl PhiraLiveDashboard {
                 true,
                 13.0,
             ) {
-                if let Err(err) = host_tournament_start_all() {
-                    push_director_toast(format!("无法同步开打: {err}"), ToastKind::Warn);
-                }
+                send_or_execute_studio_command(StudioCommand::TournamentStartAll);
             }
         } else {
             // ==================== NORMAL BROADCAST MODE (TABBED DOCK) ====================
             let queue_items = crate::meta_window::list_queue_items();
             let q_tab_lbl = if queue_items.is_empty() {
-                "曲目队列".to_string()
+                "队列".to_string()
             } else {
-                format!("曲目队列 ({})", queue_items.len())
+                format!("队列({})", queue_items.len())
             };
+            let bili_snap = crate::bili_open::status_snapshot();
+            let bili_tab_lbl = match bili_snap.state {
+                crate::bili_open::BiliConnState::Connected => "B站·开",
+                crate::bili_open::BiliConnState::Connecting => "B站...",
+                crate::bili_open::BiliConnState::Error => "B站!",
+                crate::bili_open::BiliConnState::Disconnected => "B站",
+            };
+            let quad_w = (iw - 15.0) / 4.0;
             if ctx.draw_button(
                 ui,
                 ix,
                 y,
-                half_w,
+                quad_w,
                 28.0,
-                "导播控制",
+                "导播",
                 self.normal_tab == NormalDockTab::Control,
                 false,
-                12.5,
+                11.5,
             ) {
                 self.normal_tab = NormalDockTab::Control;
                 self.queue_focus = QueueInputFocus::None;
             }
             if ctx.draw_button(
                 ui,
-                ix + half_w + 8.0,
+                ix + (quad_w + 5.0),
                 y,
-                half_w,
+                quad_w,
                 28.0,
                 &q_tab_lbl,
                 self.normal_tab == NormalDockTab::Queue,
                 false,
-                12.5,
+                11.5,
             ) {
                 self.normal_tab = NormalDockTab::Queue;
             }
+            if ctx.draw_button(
+                ui,
+                ix + (quad_w + 5.0) * 2.0,
+                y,
+                quad_w,
+                28.0,
+                bili_tab_lbl,
+                self.normal_tab == NormalDockTab::BiliOpen,
+                false,
+                11.5,
+            ) {
+                self.normal_tab = NormalDockTab::BiliOpen;
+                self.queue_focus = QueueInputFocus::None;
+            }
+            if ctx.draw_button(
+                ui,
+                ix + (quad_w + 5.0) * 3.0,
+                y,
+                quad_w,
+                28.0,
+                "离线渲染",
+                self.normal_tab == NormalDockTab::OfflineRender,
+                false,
+                11.2,
+            ) {
+                self.normal_tab = NormalDockTab::OfflineRender;
+                self.queue_focus = QueueInputFocus::None;
+                if !self.rephi_list_loaded {
+                    self.rephi_list = crate::rephi::list_recent_rephis();
+                    self.rephi_list_loaded = true;
+                    if self.rephi_selected.is_none() {
+                        if let Some(first) = self.rephi_list.first().cloned() {
+                            self.rephi_selected = crate::rephi::inspect_rephi_manifest(&first).ok();
+                        }
+                    }
+                }
+            }
             y += 38.0;
 
-            if self.normal_tab == NormalDockTab::Queue {
+            if self.normal_tab == NormalDockTab::OfflineRender {
+                self.queue_focus = QueueInputFocus::None;
+                while get_char_pressed().is_some() {}
+
+                ctx.draw_section_label(ui, ix, y + 8.0, "离线渲染 (.rephi)", "");
+                if ctx.draw_button(ui, ix + iw - 122.0, y - 3.0, 70.0, 22.0, "选择文件", false, false, 10.8) {
+                    #[cfg(not(any(
+                        target_os = "android",
+                        target_os = "ios",
+                        target_env = "ohos",
+                        target_arch = "wasm32"
+                    )))]
+                    if let Some(p) = rfd::FileDialog::new()
+                        .set_directory(crate::rephi::replays_dir_path())
+                        .add_filter("PhiLive Replay", &["rephi"])
+                        .pick_file()
+                    {
+                        match crate::rephi::inspect_rephi_manifest(&p) {
+                            Ok(info) => {
+                                self.rephi_selected = Some(info);
+                                self.rephi_chart_override = None;
+                                self.rephi_output_override = None;
+                                push_director_toast("已加载 .rephi 回放元数据", ToastKind::Ok);
+                            }
+                            Err(e) => {
+                                push_director_toast(format!("读取回放失败: {e}"), ToastKind::Warn);
+                            }
+                        }
+                    }
+                }
+                if ctx.draw_button(ui, ix + iw - 48.0, y - 3.0, 48.0, 22.0, "刷新", false, false, 10.8) {
+                    self.rephi_list = crate::rephi::list_recent_rephis();
+                    self.rephi_list_loaded = true;
+                    if let Some(ref sel) = self.rephi_selected {
+                        self.rephi_selected = crate::rephi::inspect_rephi_manifest(&sel.path).ok();
+                    }
+                    push_director_toast(
+                        format!("已刷新回放列表 ({} 个)", self.rephi_list.len()),
+                        ToastKind::Info,
+                    );
+                }
+                y += 24.0;
+
+                // Recent .rephi quick selector list (up to 3 compact rows)
+                let list_rows = 3usize;
+                let r_h = 26.0;
+                let r_gap = 4.0;
+                let list_box_h = list_rows as f32 * (r_h + r_gap);
+                if ctx.hovered(ix, y, iw, list_box_h) {
+                    let wy = self.effective_wheel_y();
+                    if wy > 0.1 {
+                        self.rephi_scroll = self.rephi_scroll.saturating_sub(1);
+                    } else if wy < -0.1 && self.rephi_scroll + list_rows < self.rephi_list.len() {
+                        self.rephi_scroll += 1;
+                    }
+                }
+                let max_rs = self.rephi_list.len().saturating_sub(list_rows);
+                if self.rephi_scroll > max_rs {
+                    self.rephi_scroll = max_rs;
+                }
+                if self.rephi_list.is_empty() {
+                    ctx.draw_card(
+                        ui,
+                        ix,
+                        y,
+                        iw,
+                        42.0,
+                        Color::from_rgba(12, 16, 26, 150),
+                        Color::from_rgba(255, 255, 255, 16),
+                    );
+                    ui.text("暂无本地 .rephi 回放（打完一局自动保存）")
+                        .pos(ctx.ux(ix + iw * 0.5), ctx.uy(y + 21.0))
+                        .anchor(0.5, 0.5)
+                        .no_baseline()
+                        .size(ctx.tsz(11.0))
+                        .color(Color::from_rgba(148, 163, 184, 210))
+                        .draw();
+                    y += 48.0;
+                } else {
+                    let sel_path = self.rephi_selected.as_ref().map(|s| s.path.clone());
+                    let mut clicked_path: Option<std::path::PathBuf> = None;
+                    for p in self.rephi_list.iter().skip(self.rephi_scroll).take(list_rows) {
+                        let is_sel = sel_path.as_ref() == Some(p);
+                        let fname = p
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("replay.rephi");
+                        if ctx.draw_button(ui, ix, y, iw, r_h, fname, is_sel, false, 11.0) {
+                            clicked_path = Some(p.clone());
+                        }
+                        y += r_h + r_gap;
+                    }
+                    if let Some(cp) = clicked_path {
+                        match crate::rephi::inspect_rephi_manifest(&cp) {
+                            Ok(info) => {
+                                self.rephi_selected = Some(info);
+                                self.rephi_chart_override = None;
+                                self.rephi_output_override = None;
+                            }
+                            Err(e) => {
+                                push_director_toast(format!("读取失败: {e}"), ToastKind::Warn);
+                            }
+                        }
+                    }
+                    y += 4.0;
+                }
+
+                // Selected .rephi metadata + chart hash resolution card
+                if let Some(ref info) = self.rephi_selected {
+                    let short_hash: String = info.chart_hash.chars().take(10).collect();
+                    let mins = (info.duration / 60.0).floor() as u32;
+                    let secs = (info.duration % 60.0).round() as u32;
+                    let (cache_ok, cache_lbl, cache_col) = if self.rephi_chart_override.is_some() {
+                        (true, "已指定外部谱面", Color::from_rgba(112, 224, 255, 245))
+                    } else if info.cache_hit {
+                        (true, "哈希命中本地缓存", Color::from_rgba(88, 238, 156, 245))
+                    } else if info.has_embedded_chart {
+                        (true, "旧版内嵌谱面 (v1)", Color::from_rgba(148, 206, 255, 240))
+                    } else {
+                        (false, "未命中缓存 · 需选 .pez", Color::from_rgba(255, 198, 92, 245))
+                    };
+                    ctx.draw_card(
+                        ui,
+                        ix,
+                        y,
+                        iw,
+                        76.0,
+                        Color::from_rgba(12, 17, 28, 175),
+                        Color::from_rgba(255, 255, 255, 20),
+                    );
+                    ui.text(format!("{}  ·  {}", info.chart_name, info.chart_level))
+                        .pos(ctx.ux(ix + 10.0), ctx.uy(y + 16.0))
+                        .anchor(0.0, 0.5)
+                        .no_baseline()
+                        .max_width(ctx.us(iw - 20.0))
+                        .size(ctx.tsz(12.0))
+                        .color(WHITE)
+                        .draw_using(&BOLD_FONT);
+
+                    ui.fill_circle(ctx.ux(ix + 14.0), ctx.uy(y + 39.0), ctx.us(3.2), cache_col);
+                    ui.text(format!("{cache_lbl}  #{short_hash}  {mins:02}:{secs:02}"))
+                        .pos(ctx.ux(ix + 23.0), ctx.uy(y + 39.0))
+                        .anchor(0.0, 0.5)
+                        .no_baseline()
+                        .max_width(ctx.us(iw - 30.0))
+                        .size(ctx.tsz(10.8))
+                        .color(cache_col)
+                        .draw();
+
+                    let s = &info.summary;
+                    ui.text(format!(
+                        "P:{}  G:{}  B:{}  M:{}  ·  触控 {} 帧",
+                        s.perfect, s.good, s.bad, s.miss, s.touch_frames
+                    ))
+                    .pos(ctx.ux(ix + 10.0), ctx.uy(y + 60.0))
+                    .anchor(0.0, 0.5)
+                    .no_baseline()
+                    .max_width(ctx.us(iw - 20.0))
+                    .size(ctx.tsz(10.8))
+                    .color(Color::from_rgba(176, 194, 218, 232))
+                    .draw_using(&PGR_FONT);
+                    y += 82.0;
+
+                    if !cache_ok || self.rephi_chart_override.is_some() {
+                        let ov_lbl = self
+                            .rephi_chart_override
+                            .as_ref()
+                            .and_then(|p| p.file_name().and_then(|n| n.to_str()))
+                            .map(|n| format!("谱面覆盖: {n}"))
+                            .unwrap_or_else(|| "选择对应谱面 (.pez / .zip)".to_string());
+                        if ctx.draw_button(ui, ix, y, iw, 26.0, &ov_lbl, !cache_ok, false, 11.2) {
+                            #[cfg(not(any(
+                                target_os = "android",
+                                target_os = "ios",
+                                target_env = "ohos",
+                                target_arch = "wasm32"
+                            )))]
+                            if let Some(p) = rfd::FileDialog::new()
+                                .add_filter("PhiLive Chart", &["pez", "zip"])
+                                .pick_file()
+                            {
+                                self.rephi_chart_override = Some(p);
+                                push_director_toast("已指定谱面文件", ToastKind::Ok);
+                            }
+                        }
+                        y += 32.0;
+                    }
+                }
+
+                // Render resolution / FPS / Codec
+                ctx.draw_section_label(ui, ix, y + 8.0, "输出规格", "");
+                y += 23.0;
+
+                let tri_w = (iw - 10.0) / 3.0;
+                for (ri, rlbl) in ["1080p", "2K", "4K"].iter().enumerate() {
+                    if ctx.draw_button(
+                        ui,
+                        ix + ri as f32 * (tri_w + 5.0),
+                        y,
+                        tri_w,
+                        26.0,
+                        rlbl,
+                        self.rephi_res_idx == ri,
+                        false,
+                        11.5,
+                    ) {
+                        self.rephi_res_idx = ri;
+                    }
+                }
+                y += 32.0;
+
+                let q4 = (iw - 15.0) / 4.0;
+                if ctx.draw_button(ui, ix, y, q4, 26.0, "60fps", self.rephi_fps == 60, false, 11.0) {
+                    self.rephi_fps = 60;
+                }
+                if ctx.draw_button(ui, ix + (q4 + 5.0), y, q4, 26.0, "120fps", self.rephi_fps == 120, false, 11.0) {
+                    self.rephi_fps = 120;
+                }
+                if ctx.draw_button(
+                    ui,
+                    ix + (q4 + 5.0) * 2.0,
+                    y,
+                    q4,
+                    26.0,
+                    "H.265",
+                    self.rephi_codec == crate::rephi::VideoCodec::H265,
+                    false,
+                    11.0,
+                ) {
+                    self.rephi_codec = crate::rephi::VideoCodec::H265;
+                }
+                if ctx.draw_button(
+                    ui,
+                    ix + (q4 + 5.0) * 3.0,
+                    y,
+                    q4,
+                    26.0,
+                    "AV1",
+                    self.rephi_codec == crate::rephi::VideoCodec::Av1,
+                    false,
+                    11.0,
+                ) {
+                    self.rephi_codec = crate::rephi::VideoCodec::Av1;
+                }
+                y += 33.0;
+
+                // Option toggles (2 columns)
+                let t_btn = |ui: &mut Ui, x: f32, ry: f32, lbl: &str, on: bool| -> bool {
+                    ctx.draw_button(ui, x, ry, half_w, 26.0, lbl, on, false, 11.0)
+                };
+                if t_btn(ui, ix, y, if self.rephi_show_touches { "触控点: 开" } else { "触控点: 关" }, self.rephi_show_touches) {
+                    self.rephi_show_touches = !self.rephi_show_touches;
+                }
+                if t_btn(ui, ix + half_w + 8.0, y, if self.rephi_skip_pause { "跳过暂停: 开" } else { "跳过暂停: 关" }, self.rephi_skip_pause) {
+                    self.rephi_skip_pause = !self.rephi_skip_pause;
+                }
+                y += 31.0;
+
+                if t_btn(ui, ix, y, if !self.rephi_no_shader { "着色器: 开" } else { "着色器: 关" }, !self.rephi_no_shader) {
+                    self.rephi_no_shader = !self.rephi_no_shader;
+                }
+                if t_btn(ui, ix + half_w + 8.0, y, if !self.rephi_disable_ap_fc { "AP/FC: 开" } else { "AP/FC: 关" }, !self.rephi_disable_ap_fc) {
+                    self.rephi_disable_ap_fc = !self.rephi_disable_ap_fc;
+                }
+                y += 31.0;
+
+                if t_btn(ui, ix, y, if self.rephi_show_hud { "HUD: 显示" } else { "HUD: 隐藏" }, self.rephi_show_hud) {
+                    self.rephi_show_hud = !self.rephi_show_hud;
+                }
+                if ctx.draw_button(ui, ix + half_w + 8.0, y, half_w, 26.0, "自定义输出路径", self.rephi_output_override.is_some(), false, 11.0) {
+                    #[cfg(not(any(
+                        target_os = "android",
+                        target_os = "ios",
+                        target_env = "ohos",
+                        target_arch = "wasm32"
+                    )))]
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("MP4 Video", &["mp4"])
+                        .set_file_name("philive_render.mp4")
+                        .save_file()
+                    {
+                        self.rephi_output_override = Some(p);
+                    }
+                }
+
+                // Live progress / last completed status card + primary start/abort button
+                let prog = crate::rephi::offline_render_progress();
+                let foot_y = (dy + dh - 44.0).max(y + 34.0);
+                if prog.active {
+                    let card_y = (foot_y - 62.0).max(y + 32.0);
+                    let pct = (prog.frame_idx as f32 / prog.total_frames.max(1) as f32).clamp(0.0, 1.0);
+                    ctx.draw_card(
+                        ui,
+                        ix,
+                        card_y,
+                        iw,
+                        54.0,
+                        Color::from_rgba(14, 24, 40, 195),
+                        Color::from_rgba(92, 208, 255, 130),
+                    );
+                    let enc = if prog.encoder.is_empty() { "初始化中" } else { prog.encoder.as_str() };
+                    ui.text(format!("渲染中 · {enc}"))
+                        .pos(ctx.ux(ix + 10.0), ctx.uy(card_y + 16.0))
+                        .anchor(0.0, 0.5)
+                        .no_baseline()
+                        .size(ctx.tsz(11.5))
+                        .color(Color::from_rgba(116, 224, 255, 250))
+                        .draw_using(&BOLD_FONT);
+                    ui.text(format!(
+                        "{} / {} ({:.1}%)",
+                        prog.frame_idx,
+                        prog.total_frames,
+                        pct * 100.0
+                    ))
+                    .pos(ctx.ux(ix + iw - 10.0), ctx.uy(card_y + 16.0))
+                    .anchor(1.0, 0.5)
+                    .no_baseline()
+                    .size(ctx.tsz(11.0))
+                    .color(WHITE)
+                    .draw_using(&PGR_FONT);
+                    // Slim modern progress bar
+                    let bx = ix + 10.0;
+                    let bw = iw - 20.0;
+                    let by = card_y + 36.0;
+                    ui.fill_rect(ctx.rect(bx, by, bw, 7.0), Color::from_rgba(255, 255, 255, 28));
+                    ui.fill_rect(
+                        ctx.rect(bx, by, bw * pct, 7.0),
+                        Color::from_rgba(78, 212, 255, 245),
+                    );
+
+                    if ctx.draw_button(ui, ix, foot_y, iw, 34.0, "中断离线渲染 (Esc)", true, false, 12.5) {
+                        crate::rephi::request_abort_offline_render();
+                    }
+                } else {
+                    if let Some(ref out_p) = prog.output_path {
+                        if prog.last_error.is_none() && !prog.status.is_empty() && foot_y >= y + 66.0 {
+                            let card_y = foot_y - 36.0;
+                            let fname = out_p
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("output.mp4");
+                            let open_w = 72.0;
+                            ctx.draw_card(
+                                ui,
+                                ix,
+                                card_y,
+                                iw - open_w - 6.0,
+                                28.0,
+                                Color::from_rgba(16, 36, 28, 175),
+                                Color::from_rgba(88, 238, 156, 110),
+                            );
+                            ui.text(format!("已输出: {fname}"))
+                                .pos(ctx.ux(ix + 8.0), ctx.uy(card_y + 14.0))
+                                .anchor(0.0, 0.5)
+                                .no_baseline()
+                                .max_width(ctx.us((iw - open_w - 20.0).max(40.0)))
+                                .size(ctx.tsz(10.8))
+                                .color(Color::from_rgba(138, 244, 186, 248))
+                                .draw();
+                            if ctx.draw_button(
+                                ui,
+                                ix + iw - open_w,
+                                card_y,
+                                open_w,
+                                28.0,
+                                "打开目录",
+                                false,
+                                false,
+                                10.8,
+                            ) {
+                                #[cfg(not(any(
+                                    target_os = "android",
+                                    target_os = "ios",
+                                    target_env = "ohos",
+                                    target_arch = "wasm32"
+                                )))]
+                                if let Some(parent) = out_p.parent() {
+                                    let _ = open::that(parent);
+                                }
+                            }
+                        }
+                    }
+
+                    let can_start = self.rephi_selected.is_some();
+                    if ctx.draw_button(
+                        ui,
+                        ix,
+                        foot_y,
+                        iw,
+                        34.0,
+                        if can_start { "开始离线渲染" } else { "请先选择 .rephi 文件" },
+                        false,
+                        can_start,
+                        12.5,
+                    ) && can_start
+                    {
+                        if let Some(ref info) = self.rephi_selected {
+                            if !info.cache_hit && !info.has_embedded_chart && self.rephi_chart_override.is_none() {
+                                push_director_toast("未命中本地谱面缓存，请先选择对应的 .pez 文件", ToastKind::Warn);
+                            } else {
+                                let (width, height) = match self.rephi_res_idx {
+                                    1 => (2560, 1440),
+                                    2 => (3840, 2160),
+                                    _ => (1920, 1080),
+                                };
+                                let output_path = self.rephi_output_override.clone().unwrap_or_else(|| {
+                                    crate::rephi::default_output_path_for(&info.path, width, height, self.rephi_fps)
+                                });
+                                let hud = if self.rephi_show_hud {
+                                    crate::rephi::OfflineHudFlags::default()
+                                } else {
+                                    crate::rephi::OfflineHudFlags {
+                                        show_pause: false,
+                                        show_score: false,
+                                        show_combo: false,
+                                        show_acc: false,
+                                        show_name: false,
+                                        show_level: false,
+                                        show_progress_bar: false,
+                                    }
+                                };
+                                request_start_offline_render(crate::rephi::OfflineRenderConfig {
+                                    rephi_path: info.path.clone(),
+                                    chart_override: self.rephi_chart_override.clone(),
+                                    width,
+                                    height,
+                                    fps: self.rephi_fps,
+                                    output_path,
+                                    show_touches: self.rephi_show_touches,
+                                    skip_pause: self.rephi_skip_pause,
+                                    no_shader: self.rephi_no_shader,
+                                    disable_ap_fc: self.rephi_disable_ap_fc,
+                                    flip_x: false,
+                                    fade_out: false,
+                                    fade_in: false,
+                                    nightcore: false,
+                                    rainbow: false,
+                                    hud,
+                                    codec: self.rephi_codec,
+                                    exit_on_finish: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            } else if self.normal_tab == NormalDockTab::BiliOpen {
+                self.queue_focus = QueueInputFocus::None;
+                while get_char_pressed().is_some() {}
+
+                ctx.draw_section_label(ui, ix, y + 8.0, "哔哩哔哩开放平台 · 互动玩法", "PLM");
+                y += 25.0;
+
+                // Status Card
+                let (dot_col, st_lbl, st_col) = match bili_snap.state {
+                    crate::bili_open::BiliConnState::Connected => (
+                        Color::from_rgba(84, 238, 156, 248),
+                        "已连接长连推送",
+                        Color::from_rgba(122, 244, 174, 248),
+                    ),
+                    crate::bili_open::BiliConnState::Connecting => (
+                        Color::from_rgba(255, 210, 96, 245),
+                        "正在鉴权与连接...",
+                        Color::from_rgba(255, 218, 120, 245),
+                    ),
+                    crate::bili_open::BiliConnState::Error => (
+                        Color::from_rgba(255, 112, 124, 248),
+                        "连接异常",
+                        Color::from_rgba(255, 138, 148, 248),
+                    ),
+                    crate::bili_open::BiliConnState::Disconnected => (
+                        Color::from_rgba(148, 163, 184, 210),
+                        "未连接",
+                        Color::from_rgba(186, 200, 220, 230),
+                    ),
+                };
+                ctx.draw_card(
+                    ui,
+                    ix,
+                    y,
+                    iw,
+                    58.0,
+                    Color::from_rgba(12, 17, 28, 170),
+                    Color::from_rgba(255, 255, 255, 20),
+                );
+                ui.fill_circle(ctx.ux(ix + 14.0), ctx.uy(y + 18.0), ctx.us(3.6), dot_col);
+                ui.text(st_lbl)
+                    .pos(ctx.ux(ix + 25.0), ctx.uy(y + 18.0))
+                    .anchor(0.0, 0.5)
+                    .no_baseline()
+                    .size(ctx.tsz(12.5))
+                    .color(st_col)
+                    .draw_using(&BOLD_FONT);
+                if bili_snap.msg_count > 0 {
+                    ui.text(format!("已收 {} 条", bili_snap.msg_count))
+                        .pos(ctx.ux(ix + iw - 10.0), ctx.uy(y + 18.0))
+                        .anchor(1.0, 0.5)
+                        .no_baseline()
+                        .size(ctx.tsz(11.0))
+                        .color(Color::from_rgba(148, 186, 224, 225))
+                        .draw_using(&PGR_FONT);
+                }
+                let sub_line = if bili_snap.room_id > 0 && !bili_snap.anchor_uname.is_empty() {
+                    format!("房间 #{} · {}", bili_snap.room_id, bili_snap.anchor_uname)
+                } else if bili_snap.room_id > 0 {
+                    format!("房间 #{}", bili_snap.room_id)
+                } else {
+                    "弹幕 / 礼物 / SC / 舰长 / 点赞 / 进房 / 开关播".to_string()
+                };
+                ui.text(sub_line)
+                    .pos(ctx.ux(ix + 25.0), ctx.uy(y + 40.0))
+                    .anchor(0.0, 0.5)
+                    .no_baseline()
+                    .max_width(ctx.us(iw - 34.0))
+                    .size(ctx.tsz(11.5))
+                    .color(Color::from_rgba(176, 194, 218, 225))
+                    .draw();
+                y += 66.0;
+
+                // Primary input: Anchor Identity Code only
+                ctx.draw_section_label(ui, ix, y + 8.0, "主播身份码", "");
+                y += 24.0;
+
+                let code_lbl = if bili_snap.has_code {
+                    format!("主播身份码: {}", bili_snap.code_masked)
+                } else {
+                    "主播身份码: 未设置 (点击粘贴)".to_string()
+                };
+                if ctx.draw_button(ui, ix, y, iw, 32.0, &code_lbl, bili_snap.has_code, false, 12.0) {
+                    self.edit_modal = Some(PldEditModal {
+                        title: "填写主播身份码 (Code)".to_string(),
+                        value: String::new(),
+                        max_chars: 64,
+                        target: PldEditTarget::BiliCode,
+                    });
+                }
+                y += 38.0;
+
+                // Connect / Disconnect action button
+                let is_active = matches!(
+                    bili_snap.state,
+                    crate::bili_open::BiliConnState::Connected
+                        | crate::bili_open::BiliConnState::Connecting
+                );
+                if is_active {
+                    if ctx.draw_button(ui, ix, y, iw, 34.0, "断开连接 (/v2/app/end)", true, false, 12.5) {
+                        send_or_execute_studio_command(StudioCommand::BiliDisconnect);
+                    }
+                } else if ctx.draw_button(ui, ix, y, iw, 34.0, "连接 B站互动玩法", false, true, 12.5) {
+                    if !bili_snap.has_code {
+                        push_director_toast("请先填写主播身份码", ToastKind::Warn);
+                    } else {
+                        self.show_bili_connect_confirm = true;
+                    }
+                }
+                y += 40.0;
+
+                if ctx.draw_button(ui, ix, y, iw, 28.0, "清空 PLM (队列 / 弹幕 / 动态)", false, false, 11.5) {
+                    send_or_execute_studio_command(StudioCommand::ClearPlm);
+                }
+                y += 36.0;
+
+                // Collapsible Advanced Settings (custom relay & direct credentials)
+                let adv_lbl = if self.show_bili_advanced {
+                    "高级设置 (自定义中转 / 直连凭据)  ▾"
+                } else {
+                    "高级设置 (自定义中转 / 直连凭据)  ▸"
+                };
+                if ctx.draw_button(ui, ix, y, iw, 28.0, adv_lbl, self.show_bili_advanced, false, 11.2) {
+                    self.show_bili_advanced = !self.show_bili_advanced;
+                }
+                y += 34.0;
+
+                if self.show_bili_advanced {
+                    let relay_lbl = if bili_snap.relay_url.is_empty() {
+                        "中转地址: 已清空 (直连模式)".to_string()
+                    } else if bili_snap.relay_url == crate::bili_open::DEFAULT_RELAY_URL {
+                        "中转地址: 官方默认中转 (点击修改)".to_string()
+                    } else {
+                        format!("中转地址: {}", bili_snap.relay_url)
+                    };
+                    if ctx.draw_button(ui, ix, y, iw, 28.0, &relay_lbl, !bili_snap.relay_url.is_empty(), false, 10.8) {
+                        self.edit_modal = Some(PldEditModal {
+                            title: "修改中转服务地址 (清空则切为直连)".to_string(),
+                            value: bili_snap.relay_url.clone(),
+                            max_chars: 160,
+                            target: PldEditTarget::BiliRelayUrl,
+                        });
+                    }
+                    y += 33.0;
+
+                    let app_id_lbl = if bili_snap.app_id > 0 {
+                        format!("项目 App ID: {}", bili_snap.app_id)
+                    } else {
+                        "项目 App ID: 未设置 (点击填写)".to_string()
+                    };
+                    if ctx.draw_button(ui, ix, y, iw, 28.0, &app_id_lbl, bili_snap.app_id > 0, false, 11.0) {
+                        self.edit_modal = Some(PldEditModal {
+                            title: "填写 B站开放平台项目 App ID".to_string(),
+                            value: if bili_snap.app_id > 0 {
+                                bili_snap.app_id.to_string()
+                            } else {
+                                String::new()
+                            },
+                            max_chars: 24,
+                            target: PldEditTarget::BiliAppId,
+                        });
+                    }
+                    y += 33.0;
+
+                    let ak_lbl = if bili_snap.access_key_id.is_empty() {
+                        "AccessKey ID: 未设置 (直连必填)".to_string()
+                    } else {
+                        format!("AccessKey ID: {}", bili_snap.access_key_id)
+                    };
+                    if ctx.draw_button(ui, ix, y, iw, 28.0, &ak_lbl, !bili_snap.access_key_id.is_empty(), false, 10.8) {
+                        self.edit_modal = Some(PldEditModal {
+                            title: "修改 AccessKey ID (直连用)".to_string(),
+                            value: bili_snap.access_key_id.clone(),
+                            max_chars: 64,
+                            target: PldEditTarget::BiliAccessKeyId,
+                        });
+                    }
+                    y += 33.0;
+
+                    let sk_lbl = if bili_snap.has_secret {
+                        "AccessKey Secret: 已设置 (点击修改)"
+                    } else {
+                        "AccessKey Secret: 未设置 (直连必填)"
+                    };
+                    if ctx.draw_button(ui, ix, y, iw, 28.0, sk_lbl, bili_snap.has_secret, false, 10.8) {
+                        self.edit_modal = Some(PldEditModal {
+                            title: "修改 AccessKey Secret (直连用)".to_string(),
+                            value: String::new(),
+                            max_chars: 64,
+                            target: PldEditTarget::BiliAccessKeySecret,
+                        });
+                    }
+                    y += 34.0;
+                }
+
+                if let Some(ref err) = bili_snap.last_error {
+                    ctx.draw_card(
+                        ui,
+                        ix,
+                        y,
+                        iw,
+                        48.0,
+                        Color::from_rgba(72, 22, 30, 175),
+                        Color::from_rgba(255, 112, 124, 140),
+                    );
+                    ui.text(err)
+                        .pos(ctx.ux(ix + 10.0), ctx.uy(y + 24.0))
+                        .anchor(0.0, 0.5)
+                        .no_baseline()
+                        .max_width(ctx.us(iw - 20.0))
+                        .size(ctx.tsz(11.0))
+                        .color(Color::from_rgba(255, 188, 194, 248))
+                        .draw();
+                }
+            } else if self.normal_tab == NormalDockTab::Queue {
                 self.poll_queue_text_input();
 
                 // Quick action: enqueue currently selected/playing chart
@@ -2173,7 +3377,7 @@ impl PhiraLiveDashboard {
                 let max_vis = ((list_h / (row_h + row_gap)).floor() as usize).max(1);
 
                 if ctx.hovered(ix, y, iw, list_h) {
-                    let (_, wy) = mouse_wheel();
+                    let wy = self.effective_wheel_y();
                     if wy > 0.1 {
                         self.queue_scroll = self.queue_scroll.saturating_sub(1);
                     } else if wy < -0.1 && self.queue_scroll + max_vis < queue_items.len() {
@@ -2252,13 +3456,13 @@ impl PhiraLiveDashboard {
                         let by = rcy - btn_sz * 0.5;
 
                         if ctx.draw_button(ui, up_x, by, btn_sz, btn_sz, "↑", false, false, 11.0) {
-                            crate::meta_window::move_queue_item(idx, -1);
+                            send_or_execute_studio_command(StudioCommand::QueueMove { index: idx, delta: -1 });
                         }
                         if ctx.draw_button(ui, dn_x, by, btn_sz, btn_sz, "↓", false, false, 11.0) {
-                            crate::meta_window::move_queue_item(idx, 1);
+                            send_or_execute_studio_command(StudioCommand::QueueMove { index: idx, delta: 1 });
                         }
                         if ctx.draw_button(ui, del_x, by, btn_sz, btn_sz, "×", false, false, 12.0) {
-                            crate::meta_window::remove_queue_item(idx);
+                            send_or_execute_studio_command(StudioCommand::QueueRemove { index: idx });
                             push_director_toast(format!("已从排队移出: {title}"), ToastKind::Info);
                         }
                         ry += row_h + row_gap;
@@ -2269,7 +3473,8 @@ impl PhiraLiveDashboard {
                 let foot_y = dy + dh - 40.0;
                 if ctx.draw_button(ui, ix, foot_y, half_w, 30.0, "下一首 (移出队首)", false, false, 12.0)
                 {
-                    if let Some((_, popped)) = crate::meta_window::pop_front_queue_item() {
+                    if let Some((_, popped)) = queue_items.first().cloned() {
+                        send_or_execute_studio_command(StudioCommand::QueuePopFront);
                         push_director_toast(format!("已切出队首曲目: {popped}"), ToastKind::Ok);
                     } else {
                         push_director_toast("队列为空", ToastKind::Info);
@@ -2287,7 +3492,7 @@ impl PhiraLiveDashboard {
                     12.0,
                 ) {
                     if !queue_items.is_empty() {
-                        crate::meta_window::clear_queue();
+                        send_or_execute_studio_command(StudioCommand::QueueClear);
                         push_director_toast("已清空曲目排队列表", ToastKind::Info);
                     }
                 }
@@ -2383,22 +3588,21 @@ impl PhiraLiveDashboard {
             let sh = host_shader_enabled();
             let sh_lbl = if sh { "屏元着色器: 开" } else { "屏元着色器: 关" };
             if ctx.draw_button(ui, ix, y, iw, 30.0, sh_lbl, sh, false, 12.0) {
-                let next = toggle_host_shader_enabled();
-                push_director_toast(
-                    if next { "屏元着色器已开启" } else { "屏元着色器已关闭" },
-                    if next { ToastKind::Ok } else { ToastKind::Info },
-                );
+                send_or_execute_studio_command(StudioCommand::ToggleHostShader);
             }
             y += 36.0;
 
             let ao = host_audio_offload();
             let ao_lbl = if ao { "音频卸载: 开" } else { "音频卸载: 关" };
             if ctx.draw_button(ui, ix, y, iw, 30.0, ao_lbl, ao, false, 12.0) {
-                let next = toggle_host_audio_offload();
-                push_director_toast(
-                    if next { "音频卸载已开启" } else { "音频卸载已关闭" },
-                    if next { ToastKind::Ok } else { ToastKind::Info },
-                );
+                send_or_execute_studio_command(StudioCommand::ToggleHostAudioOffload);
+            }
+            y += 36.0;
+
+            let rp_mode = crate::mirror::host_respack_mode();
+            let rp_lbl = format!("打击动效: {}", crate::mirror::host_respack_mode_label(rp_mode));
+            if ctx.draw_button(ui, ix, y, iw, 30.0, &rp_lbl, rp_mode == 0, false, 12.0) {
+                send_or_execute_studio_command(StudioCommand::CycleHostRespackMode);
             }
             y += 40.0;
 
@@ -2445,7 +3649,7 @@ impl PhiraLiveDashboard {
             y += 35.0;
 
             // Music Volume & SFX Volume steppers (hover scroll wheel ±5%, click value to mute/unmute)
-            let (_, wheel_y) = mouse_wheel();
+            let wheel_y = self.effective_wheel_y();
             let draw_vol_row = |ui: &mut Ui, ry: f32, label: &str, val: f32| -> (f32, bool) {
                 ui.text(label)
                     .pos(ctx.ux(ix + 2.0), ctx.uy(ry + 13.0))
@@ -2520,7 +3724,7 @@ impl PhiraLiveDashboard {
                 });
             }
 
-            // Bottom Offline Render entry button
+            // Bottom Clear PLM action button (Offline Render now has its own dedicated tab)
             let off_y = (dy + dh - 44.0).max(y + 34.0);
             if off_y + 32.0 <= dy + dh - 6.0
                 && ctx.draw_button(
@@ -2529,13 +3733,13 @@ impl PhiraLiveDashboard {
                     off_y,
                     iw,
                     32.0,
-                    "离线渲染",
+                    "清空 PLM (队列 / 弹幕 / 动态)",
                     false,
                     false,
-                    12.5,
+                    12.0,
                 )
             {
-                request_open_offline_render();
+                send_or_execute_studio_command(StudioCommand::ClearPlm);
             }
             }
         }

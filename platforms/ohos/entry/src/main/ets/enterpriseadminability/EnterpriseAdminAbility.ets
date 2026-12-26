@@ -3,7 +3,7 @@ import { hilog } from "@kit.PerformanceAnalysisKit";
 import { ensureSelfAllowedInKiosk, resetKioskWhitelistFlag } from "../utils/KioskUtils";
 
 const DOMAIN = 0x0000;
-const TAG = "Phira-EDM";
+const TAG = "PhiLive-EDM";
 
 export default class EnterpriseAdminAbility extends EnterpriseAdminExtensionAbility {
   onAdminEnabled(): void {

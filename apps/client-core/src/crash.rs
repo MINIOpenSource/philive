@@ -35,7 +35,7 @@ impl CrashScene {
 
     fn crash_metadata(&self) -> String {
         format!(
-            "Phira {}\nos={} arch={}\ntime={:?}\nsummary={}\n\n{}",
+            "PhiLive {}\nos={} arch={}\ntime={:?}\nsummary={}\n\n{}",
             env!("VERSION_STRING"),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -48,7 +48,7 @@ impl CrashScene {
     fn request_export(&mut self) {
         self.export_requested = true;
         self.status = Some(crate::ttl!("crash-exporting").into_owned());
-        let name = format!("phira-crash-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        let name = format!("philive-crash-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S"));
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| page::request_export(name)));
         match result {
             Ok(true) => {}

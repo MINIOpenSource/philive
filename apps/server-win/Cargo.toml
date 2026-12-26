@@ -1,22 +1,20 @@
 [package]
-name = "phira-live-server"
+name = "philive-server"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
+description = { workspace = true }
 
 [dependencies]
 anyhow = { workspace = true }
-macroquad = { workspace = true, default-features = false }
-miniquad = { workspace = true }
-once_cell = { workspace = true }
-prpr = { workspace = true, features = ["log", "video", "server"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+prpr = { workspace = true, features = ["log", "server"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "signal", "time", "macros"] }
 tracing = { workspace = true }
 zstd = "0.13"
 
 [build-dependencies]
-walkdir = { workspace = true }
 zstd = "0.13"
 
 [lints]
 workspace = true
+

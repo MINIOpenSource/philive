@@ -12,9 +12,9 @@ fn git_stdout(args: &[&str]) -> Option<String> {
 }
 
 fn version_string(v: &str, g: &str) -> String {
-    let live_ver = std::env::var("PHIRA_LIVE_VERSION").unwrap_or_else(|_| "0.2.2".to_string());
+    let live_ver = std::env::var("PHILIVE_VERSION").unwrap_or_else(|_| "0.3.0".to_string());
     let live_ver = live_ver.trim();
-    format!("Phira Live Client {} (based on Phira v{}) ({})", live_ver, v, g)
+    format!("PhiLive Client {} (based on Phira v{}) ({})", live_ver, v, g)
 }
 
 fn main() {
@@ -23,7 +23,7 @@ fn main() {
     // Read at build-script runtime, so restored target caches still pick up the
     // current value instead of whatever was set when the script itself was built.
     println!("cargo:rerun-if-env-changed=BUILD_ID");
-    println!("cargo:rerun-if-env-changed=PHIRA_LIVE_VERSION");
+    println!("cargo:rerun-if-env-changed=PHILIVE_VERSION");
 
     let git_dir = git_stdout(&["rev-parse", "--git-dir"]).unwrap_or_else(|| ".git".to_string());
     println!("cargo:rerun-if-changed={}/HEAD", git_dir);

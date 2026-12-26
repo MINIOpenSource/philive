@@ -5,7 +5,19 @@ use std::{
 };
 
 const BASE_URL: &str = "https://github.com/TeamFlos/prpr-avc-ffmpeg/releases/download";
-const EXPECTED_LIBS: &[&str] = &["libavcodec.a", "libavformat.a", "libavutil.a", "libswresample.a", "libswscale.a"];
+
+fn expected_libs(is_msvc: bool) -> &'static [&'static str] {
+    if is_msvc {
+        &["avcodec.lib", "avformat.lib", "avutil.lib", "swresample.lib", "swscale.lib"]
+    } else {
+        &["libavcodec.a", "libavformat.a", "libavutil.a", "libswresample.a", "libswscale.a"]
+    }
+}
+
+fn has_expected_libs(path: &Path) -> bool {
+    expected_libs(false).iter().all(|name| path.join(name).is_file())
+        || expected_libs(true).iter().all(|name| path.join(name).is_file())
+}
 
 fn main() {
     if let Err(err) = run() {
@@ -35,6 +47,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rustc-link-search={}", target_dir.display());
     if env::var("CARGO_CFG_WINDOWS").is_ok() {
         println!("cargo:rustc-link-lib=bcrypt");
+        println!("cargo:rustc-link-lib=user32");
     }
     println!("cargo:rerun-if-changed={}", target_dir.display());
     Ok(())
@@ -62,14 +75,15 @@ fn cache_is_valid(path: &Path, version: &str) -> bool {
     let Ok(actual_version) = fs::read_to_string(path.join(".version")) else {
         return false;
     };
-    actual_version.trim() == version && EXPECTED_LIBS.iter().all(|name| path.join(name).is_file())
+    actual_version.trim() == version && has_expected_libs(path)
 }
 
 fn validate_libs(path: &Path) -> io::Result<()> {
-    for name in EXPECTED_LIBS {
-        if !path.join(name).is_file() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("downloaded archive is missing {name}")));
-        }
+    if !has_expected_libs(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "FFmpeg static libraries missing in target directory",
+        ));
     }
     Ok(())
 }

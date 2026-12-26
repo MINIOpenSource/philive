@@ -6,7 +6,7 @@ use crate::{
     info::ChartInfo,
     judge::{JudgeStatus, Judgement},
     mirror::{decode_fast_frame, GameSyncEvent, MirrorJudgeEvent},
-    scene::{show_error, GameMode, GameScene, LoadingScene, NextScene, Scene},
+    scene::{GameMode, GameScene, LoadingScene, NextScene, Scene},
     time::TimeManager,
     ui::{RectButton, Ui},
 };
@@ -29,8 +29,46 @@ use std::{
     thread::{self, JoinHandle},
     time::Instant,
 };
-use walkdir::WalkDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RephiStats {
+    pub perfect: u32,
+    pub good: u32,
+    pub bad: u32,
+    pub miss: u32,
+    pub hold_starts: u32,
+    pub touch_frames: u32,
+    pub total_touches: u32,
+    pub total_frames: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RephiJudgeRecord {
+    HoldStart {
+        time: f64,
+        line_id: u32,
+        note_id: u32,
+        perfect: bool,
+    },
+    Judged {
+        time: f64,
+        line_id: u32,
+        note_id: u32,
+        /// 0=Perfect, 1=Good, 2=Bad, 3=Miss
+        kind: u8,
+        diff: f64,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RephiTouchFrame {
+    pub time: f64,
+    #[serde(default)]
+    pub paused: bool,
+    pub points: Vec<[f32; 2]>,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RephiManifest {
@@ -40,6 +78,28 @@ pub struct RephiManifest {
     pub recorded_at: String,
     pub info: ChartInfo,
     pub config: Config,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub summary: RephiStats,
+    #[serde(default)]
+    pub judgements: Vec<RephiJudgeRecord>,
+    #[serde(default)]
+    pub touches: Vec<RephiTouchFrame>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RephiInspectInfo {
+    pub path: PathBuf,
+    pub version: u32,
+    pub chart_hash: String,
+    pub chart_name: String,
+    pub chart_level: String,
+    pub recorded_at: String,
+    pub duration: f64,
+    pub summary: RephiStats,
+    pub cache_hit: bool,
+    pub has_embedded_chart: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +142,7 @@ impl Default for VideoCodec {
 #[derive(Clone, Debug)]
 pub struct OfflineRenderConfig {
     pub rephi_path: PathBuf,
+    pub chart_override: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -100,10 +161,48 @@ pub struct OfflineRenderConfig {
     pub exit_on_finish: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct OfflineRenderProgress {
+    pub active: bool,
+    pub frame_idx: u64,
+    pub total_frames: u64,
+    pub encoder: String,
+    pub status: String,
+    pub output_path: Option<PathBuf>,
+    pub last_error: Option<String>,
+}
+
 static OFFLINE_RENDER_CFG: OnceCell<Mutex<Option<OfflineRenderConfig>>> = OnceCell::new();
 static OFFLINE_HUD_ACTIVE: OnceCell<Mutex<Option<OfflineHudFlags>>> = OnceCell::new();
 static OFFLINE_RENDERING: AtomicBool = AtomicBool::new(false);
 static IN_OFFLINE_SETUP: AtomicBool = AtomicBool::new(false);
+static OFFLINE_ABORT_REQ: AtomicBool = AtomicBool::new(false);
+static OFFLINE_PROGRESS: OnceCell<Mutex<OfflineRenderProgress>> = OnceCell::new();
+
+pub fn offline_render_progress() -> OfflineRenderProgress {
+    OFFLINE_PROGRESS
+        .get_or_init(|| Mutex::new(OfflineRenderProgress::default()))
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn update_offline_progress(f: impl FnOnce(&mut OfflineRenderProgress)) {
+    if let Ok(mut g) = OFFLINE_PROGRESS
+        .get_or_init(|| Mutex::new(OfflineRenderProgress::default()))
+        .lock()
+    {
+        f(&mut g);
+    }
+}
+
+pub fn request_abort_offline_render() {
+    OFFLINE_ABORT_REQ.store(true, Ordering::SeqCst);
+}
+
+fn take_abort_offline_render() -> bool {
+    OFFLINE_ABORT_REQ.swap(false, Ordering::SeqCst)
+}
 
 pub fn is_offline_rendering() -> bool {
     OFFLINE_RENDERING.load(Ordering::Relaxed)
@@ -139,7 +238,7 @@ pub fn take_offline_render_config() -> Option<OfflineRenderConfig> {
         .and_then(|c| c.lock().ok().and_then(|mut g| g.take()))
 }
 
-fn replays_dir_path() -> PathBuf {
+pub fn replays_dir_path() -> PathBuf {
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
     {
         crate::embedded_assets::desktop_app_dir("server").join("replays")
@@ -150,8 +249,160 @@ fn replays_dir_path() -> PathBuf {
     }
 }
 
+pub fn list_recent_rephis() -> Vec<PathBuf> {
+    let dir = replays_dir_path();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("rephi")).unwrap_or(false) {
+                let mtime = e.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(std::time::UNIX_EPOCH);
+                Some((mtime, p))
+            } else {
+                None
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.into_iter().map(|(_, p)| p).collect()
+}
+
+pub fn default_output_path_for(rephi_path: &Path, width: u32, height: u32, fps: u32) -> PathBuf {
+    let stem = rephi_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("philive_render");
+    let dir = rephi_path.parent().unwrap_or_else(|| Path::new("."));
+    dir.join(format!("{stem}_{width}x{height}_{fps}fps.mp4"))
+}
+
+fn find_cached_chart_by_hash_or_name(chart_hash: &str, chart_name: &str) -> Option<PathBuf> {
+    if !chart_hash.trim().is_empty() {
+        if let Some(dir) = crate::mirror::mirror_chart_cache_dir_for_hash(chart_hash) {
+            return Some(dir);
+        }
+    }
+    let norm_name = chart_name.trim().to_ascii_lowercase();
+    if norm_name.is_empty() {
+        return None;
+    }
+    let cache_root = crate::embedded_assets::desktop_app_dir("server")
+        .join("cache")
+        .join("charts");
+    let Ok(rd) = std::fs::read_dir(cache_root) else {
+        return None;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let info_yml = p.join("info.yml");
+        if let Ok(s) = std::fs::read_to_string(&info_yml) {
+            if let Ok(info) = serde_yaml::from_str::<ChartInfo>(&s) {
+                if info.name.trim().to_ascii_lowercase() == norm_name {
+                    return Some(p);
+                }
+            }
+        }
+        let info_txt = p.join("info.txt");
+        if let Ok(s) = std::fs::read_to_string(&info_txt) {
+            for line in s.lines() {
+                if let Some(rest) = line.strip_prefix("Name:") {
+                    if rest.trim().to_ascii_lowercase() == norm_name {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_rephi_metadata_from_frames(
+    raw_frames: &[Vec<u8>],
+) -> (f64, RephiStats, Vec<RephiJudgeRecord>, Vec<RephiTouchFrame>) {
+    let mut duration = 0.0f64;
+    let mut stats = RephiStats::default();
+    let mut judgements = Vec::new();
+    let mut touches = Vec::new();
+    let mut last_paused = false;
+
+    for raw in raw_frames {
+        let Some(GameSyncEvent::Frame {
+            res_time,
+            paused,
+            touches: frame_touches,
+            judgements: frame_judges,
+            ..
+        }) = decode_fast_frame(raw)
+        else {
+            continue;
+        };
+        stats.total_frames += 1;
+        if res_time.is_finite() && res_time > duration {
+            duration = res_time;
+        }
+        for j in frame_judges {
+            match j {
+                MirrorJudgeEvent::HoldStart {
+                    time,
+                    line_id,
+                    note_id,
+                    perfect,
+                } => {
+                    stats.hold_starts += 1;
+                    judgements.push(RephiJudgeRecord::HoldStart {
+                        time,
+                        line_id,
+                        note_id,
+                        perfect,
+                    });
+                }
+                MirrorJudgeEvent::Judged {
+                    time,
+                    line_id,
+                    note_id,
+                    kind,
+                    diff,
+                } => {
+                    match kind {
+                        0 => stats.perfect += 1,
+                        1 => stats.good += 1,
+                        2 => stats.bad += 1,
+                        _ => stats.miss += 1,
+                    }
+                    judgements.push(RephiJudgeRecord::Judged {
+                        time,
+                        line_id,
+                        note_id,
+                        kind,
+                        diff,
+                    });
+                }
+            }
+        }
+        if !frame_touches.is_empty() || paused != last_paused {
+            if !frame_touches.is_empty() {
+                stats.touch_frames += 1;
+                stats.total_touches += frame_touches.len() as u32;
+            }
+            touches.push(RephiTouchFrame {
+                time: res_time,
+                paused,
+                points: frame_touches.into_iter().map(|(x, y)| [x, y]).collect(),
+            });
+            last_paused = paused;
+        }
+    }
+    (duration, stats, judgements, touches)
+}
+
 pub fn save_rephi(
-    chart_dir: &Path,
+    _chart_dir: &Path,
     chart_hash: &str,
     info: &ChartInfo,
     config: &Config,
@@ -170,12 +421,29 @@ pub fn save_rephi(
         .take(40)
         .collect();
     let out_path = replays_dir.join(format!("{ts}_{safe_name}.rephi"));
-    let file = File::create(&out_path)?;
+    save_rephi_to_path(&out_path, chart_hash, info, config, raw_frames)?;
+    Ok(out_path)
+}
+
+/// Saves a v2 `.rephi` archive:
+/// - Stores ALL judgements and touch frames inside `manifest.json`
+/// - References the chart by `chart_hash` + `chart_name` instead of embedding chart files
+/// - Also stores compressed `replay.bin` for exact frame-accurate offline rendering
+pub fn save_rephi_to_path(
+    out_path: &Path,
+    chart_hash: &str,
+    info: &ChartInfo,
+    config: &Config,
+    raw_frames: &[Vec<u8>],
+) -> Result<()> {
+    let file = File::create(out_path)?;
     let mut zip = ZipWriter::new(file);
-    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let (duration, summary, judgements, touches) = extract_rephi_metadata_from_frames(raw_frames);
 
     let manifest = RephiManifest {
-        version: 1,
+        version: 2,
         chart_hash: chart_hash.to_string(),
         chart_name: info.name.clone(),
         #[cfg(not(target_arch = "wasm32"))]
@@ -184,57 +452,225 @@ pub fn save_rephi(
         recorded_at: String::new(),
         info: info.clone(),
         config: config.clone(),
+        duration,
+        summary,
+        judgements,
+        touches,
     };
-    zip.start_file("manifest.json", stored)?;
+    zip.start_file("manifest.json", deflated)?;
     zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
 
-    zip.start_file("replay.bin", stored)?;
+    zip.start_file("replay.bin", deflated)?;
     for frame in raw_frames {
         let len = frame.len() as u32;
         zip.write_all(&len.to_le_bytes())?;
         zip.write_all(frame)?;
     }
 
-    if chart_dir.exists() {
-        for entry in WalkDir::new(chart_dir).follow_links(true) {
-            let entry = entry?;
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let rel = entry
-                .path()
-                .strip_prefix(chart_dir)?
-                .to_string_lossy()
-                .replace('\\', "/");
-            if rel == ".complete" {
-                continue;
-            }
-            zip.start_file(format!("chart/{rel}"), stored)?;
-            let data = std::fs::read(entry.path())?;
-            zip.write_all(&data)?;
-        }
-    }
-
     zip.finish()?;
-    Ok(out_path)
+    Ok(())
 }
 
-fn load_rephi(path: &Path) -> Result<(RephiManifest, Vec<GameSyncEvent>, PathBuf)> {
+pub fn inspect_rephi_manifest(path: &Path) -> Result<RephiInspectInfo> {
     let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut zip = ZipArchive::new(file)?;
-
-    let manifest: RephiManifest = {
+    let mut manifest: RephiManifest = {
         let mut f = zip.by_name("manifest.json").context("missing manifest.json in .rephi")?;
         let mut s = String::new();
         f.read_to_string(&mut s)?;
         serde_json::from_str(&s)?
     };
+    let mut has_embedded_chart = false;
+    for i in 0..zip.len() {
+        if let Ok(entry) = zip.by_index(i) {
+            if entry.name().starts_with("chart/") && !entry.name().ends_with('/') {
+                has_embedded_chart = true;
+                break;
+            }
+        }
+    }
+    // Backfill duration & summary from replay.bin for legacy v1 .rephi files
+    if manifest.summary.total_frames == 0 {
+        if let Ok(mut f) = zip.by_name("replay.bin") {
+            let mut buf = Vec::new();
+            if f.read_to_end(&mut buf).is_ok() {
+                let mut raw_frames = Vec::new();
+                let mut off = 0usize;
+                while off + 4 <= buf.len() {
+                    let len = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+                    off += 4;
+                    if off + len > buf.len() {
+                        break;
+                    }
+                    raw_frames.push(buf[off..off + len].to_vec());
+                    off += len;
+                }
+                let (dur, stats, _, _) = extract_rephi_metadata_from_frames(&raw_frames);
+                manifest.duration = dur;
+                manifest.summary = stats;
+            }
+        }
+    }
+    let cache_hit =
+        find_cached_chart_by_hash_or_name(&manifest.chart_hash, &manifest.chart_name).is_some();
+    Ok(RephiInspectInfo {
+        path: path.to_path_buf(),
+        version: manifest.version,
+        chart_hash: manifest.chart_hash,
+        chart_name: manifest.chart_name,
+        chart_level: manifest.info.level,
+        recorded_at: manifest.recorded_at,
+        duration: manifest.duration,
+        summary: manifest.summary,
+        cache_hit,
+        has_embedded_chart,
+    })
+}
+
+fn events_from_manifest(manifest: &RephiManifest) -> Vec<GameSyncEvent> {
+    // Reconstruct timeline from manifest.judgements + manifest.touches if replay.bin is absent
+    let mut timeline: Vec<(f64, bool, Vec<(f32, f32)>, Vec<MirrorJudgeEvent>)> = Vec::new();
+    for tf in &manifest.touches {
+        timeline.push((
+            tf.time,
+            tf.paused,
+            tf.points.iter().map(|p| (p[0], p[1])).collect(),
+            Vec::new(),
+        ));
+    }
+    for jr in &manifest.judgements {
+        let (t, ev) = match *jr {
+            RephiJudgeRecord::HoldStart {
+                time,
+                line_id,
+                note_id,
+                perfect,
+            } => (
+                time,
+                MirrorJudgeEvent::HoldStart {
+                    time,
+                    line_id,
+                    note_id,
+                    perfect,
+                },
+            ),
+            RephiJudgeRecord::Judged {
+                time,
+                line_id,
+                note_id,
+                kind,
+                diff,
+            } => (
+                time,
+                MirrorJudgeEvent::Judged {
+                    time,
+                    line_id,
+                    note_id,
+                    kind,
+                    diff,
+                },
+            ),
+        };
+        timeline.push((t, false, Vec::new(), vec![ev]));
+    }
+    timeline.sort_by(|a, b| a.0.total_cmp(&b.0));
+    timeline
+        .into_iter()
+        .map(|(t, paused, touches, judgements)| GameSyncEvent::Frame {
+            state_phase: 1,
+            tm_now: t,
+            res_time: t,
+            paused,
+            touches,
+            judgements,
+        })
+        .collect()
+}
+
+const MAX_REPHI_JSON_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_REPHI_BIN_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_CHART_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_CHART_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+
+pub(crate) fn sanitize_chart_hash_dir_name(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(128)
+        .collect();
+    if clean.is_empty() {
+        "unknown_chart".to_string()
+    } else {
+        clean
+    }
+}
+
+fn copy_capped<R: Read, W: Write>(reader: R, writer: &mut W, max_bytes: u64) -> Result<u64> {
+    let mut limited = reader.take(max_bytes + 1);
+    let written = std::io::copy(&mut limited, writer)?;
+    if written > max_bytes {
+        anyhow::bail!("archive entry exceeds size limit ({max_bytes} bytes)");
+    }
+    Ok(written)
+}
+
+fn extract_chart_zip_to(zip_path: &Path, dst_dir: &Path) -> Result<()> {
+    let file = File::open(zip_path).with_context(|| format!("cannot open chart {}", zip_path.display()))?;
+    let mut zip = ZipArchive::new(file)?;
+    if zip.len() > 4096 {
+        anyhow::bail!("chart archive contains too many entries ({})", zip.len());
+    }
+    let _ = std::fs::remove_dir_all(dst_dir);
+    std::fs::create_dir_all(dst_dir)?;
+    let mut total_written = 0u64;
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i)?;
+        let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        if entry.is_dir() {
+            std::fs::create_dir_all(dst_dir.join(&enclosed))?;
+            continue;
+        }
+        let out = dst_dir.join(&enclosed);
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut dst = File::create(&out)?;
+        total_written = total_written.saturating_add(copy_capped(entry, &mut dst, MAX_CHART_ENTRY_BYTES)?);
+        if total_written > MAX_CHART_TOTAL_BYTES {
+            anyhow::bail!("chart archive total uncompressed size exceeds limit");
+        }
+    }
+    Ok(())
+}
+
+fn load_rephi(
+    path: &Path,
+    chart_override: Option<&Path>,
+) -> Result<(RephiManifest, Vec<GameSyncEvent>, PathBuf)> {
+    let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut zip = ZipArchive::new(file)?;
+
+    let manifest: RephiManifest = {
+        let f = zip.by_name("manifest.json").context("missing manifest.json in .rephi")?;
+        let mut s = String::new();
+        f.take(MAX_REPHI_JSON_BYTES + 1).read_to_string(&mut s)?;
+        if s.len() as u64 > MAX_REPHI_JSON_BYTES {
+            anyhow::bail!("manifest.json exceeds maximum allowed size");
+        }
+        serde_json::from_str(&s)?
+    };
+    let safe_hash = sanitize_chart_hash_dir_name(&manifest.chart_hash);
 
     let mut events = Vec::new();
-    {
-        let mut f = zip.by_name("replay.bin").context("missing replay.bin in .rephi")?;
+    if let Ok(f) = zip.by_name("replay.bin") {
         let mut buf = Vec::new();
-        f.read_to_end(&mut buf)?;
+        f.take(MAX_REPHI_BIN_BYTES + 1).read_to_end(&mut buf)?;
+        if buf.len() as u64 > MAX_REPHI_BIN_BYTES {
+            anyhow::bail!("replay.bin exceeds maximum allowed size");
+        }
         let mut off = 0usize;
         while off + 4 <= buf.len() {
             let len = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
@@ -248,19 +684,65 @@ fn load_rephi(path: &Path) -> Result<(RephiManifest, Vec<GameSyncEvent>, PathBuf
             off += len;
         }
     }
+    if events.is_empty() && (!manifest.judgements.is_empty() || !manifest.touches.is_empty()) {
+        events = events_from_manifest(&manifest);
+    }
 
-    let work_dir = crate::embedded_assets::desktop_app_dir("server")
-        .join("cache")
-        .join("rephi_work")
-        .join(&manifest.chart_hash);
-    let _ = std::fs::remove_dir_all(&work_dir);
-    std::fs::create_dir_all(&work_dir)?;
+    // 1. Explicit user chart override (.pez / .zip or directory)
+    if let Some(ov) = chart_override {
+        if ov.is_dir() {
+            return Ok((manifest, events, ov.to_path_buf()));
+        }
+        if ov.is_file() {
+            let work_dir = crate::embedded_assets::desktop_app_dir("server")
+                .join("cache")
+                .join("rephi_work")
+                .join(&safe_hash);
+            extract_chart_zip_to(ov, &work_dir)?;
+            return Ok((manifest, events, work_dir));
+        }
+    }
 
+    // 2. Resolve by chart_hash (primary) or chart_name in local mirror chart cache
+    if let Some(cached_dir) =
+        find_cached_chart_by_hash_or_name(&safe_hash, &manifest.chart_name)
+    {
+        return Ok((manifest, events, cached_dir));
+    }
+
+    // 3. Legacy v1 fallback: extract embedded chart/ entries if present (Zip-Slip & size guarded)
+    let mut has_embedded = false;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
-        let name = entry.name().to_string();
-        if let Some(rel) = name.strip_prefix("chart/") {
-            if rel.is_empty() || rel.ends_with('/') {
+        if let Ok(entry) = zip.by_index(i) {
+            if entry.enclosed_name().is_some_and(|p| p.starts_with("chart")) && !entry.is_dir() {
+                has_embedded = true;
+                break;
+            }
+        }
+    }
+    if has_embedded {
+        if zip.len() > 4096 {
+            anyhow::bail!(".rephi archive contains too many entries ({})", zip.len());
+        }
+        let work_dir = crate::embedded_assets::desktop_app_dir("server")
+            .join("cache")
+            .join("rephi_work")
+            .join(&safe_hash);
+        let _ = std::fs::remove_dir_all(&work_dir);
+        std::fs::create_dir_all(&work_dir)?;
+        let mut total_written = 0u64;
+        for i in 0..zip.len() {
+            let entry = zip.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            let Ok(rel) = enclosed.strip_prefix("chart") else {
+                continue;
+            };
+            if rel.as_os_str().is_empty() {
                 continue;
             }
             let out = work_dir.join(rel);
@@ -268,11 +750,20 @@ fn load_rephi(path: &Path) -> Result<(RephiManifest, Vec<GameSyncEvent>, PathBuf
                 std::fs::create_dir_all(parent)?;
             }
             let mut dst = File::create(&out)?;
-            std::io::copy(&mut entry, &mut dst)?;
+            total_written = total_written.saturating_add(copy_capped(entry, &mut dst, MAX_CHART_ENTRY_BYTES)?);
+            if total_written > MAX_CHART_TOTAL_BYTES {
+                anyhow::bail!(".rephi embedded chart size exceeds limit");
+            }
         }
+        return Ok((manifest, events, work_dir));
     }
 
-    Ok((manifest, events, work_dir))
+    let short_hash: String = manifest.chart_hash.chars().take(10).collect();
+    Err(anyhow!(
+        "未在本地缓存中找到谱面「{}」(hash: {})，请在离线渲染面板选择对应的 .pez/.zip 谱面文件",
+        manifest.chart_name,
+        short_hash
+    ))
 }
 
 pub struct OfflineRenderScene {
@@ -438,8 +929,13 @@ fn mix_offline_audio(
 }
 
 fn has_ffmpeg_encoder(ffmpeg_bin: &Path, name: &str) -> bool {
-    Command::new(ffmpeg_bin)
-        .args(["-hide_banner", "-encoders"])
+    let mut cmd = Command::new(ffmpeg_bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.args(["-hide_banner", "-encoders"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output()
@@ -482,10 +978,20 @@ impl OfflineRenderScene {
             btn_abort: RectButton::new(),
             pop_requested: false,
         };
+        OFFLINE_ABORT_REQ.store(false, Ordering::SeqCst);
         OFFLINE_RENDERING.store(true, Ordering::Relaxed);
         set_offline_hud_flags(Some(cfg.hud));
+        update_offline_progress(|p| {
+            p.active = true;
+            p.frame_idx = 0;
+            p.total_frames = 1;
+            p.encoder.clear();
+            p.status = "正在加载谱面资源...".to_string();
+            p.output_path = Some(cfg.output_path.clone());
+            p.last_error = None;
+        });
 
-        match load_rephi(&cfg.rephi_path) {
+        match load_rephi(&cfg.rephi_path, cfg.chart_override.as_deref()) {
             Ok((manifest, events, work_dir)) => {
                 let max_t = events
                     .iter()
@@ -559,9 +1065,20 @@ impl OfflineRenderScene {
                 }));
             }
             Err(err) => {
-                scene.status_text = format!("加载 .rephi 失败: {err}");
+                let msg = format!("加载 .rephi 失败: {err}");
+                scene.status_text = msg.clone();
                 scene.finished = true;
-                show_error(err);
+                OFFLINE_RENDERING.store(false, Ordering::Relaxed);
+                set_offline_hud_flags(None);
+                update_offline_progress(|p| {
+                    p.active = false;
+                    p.status = msg.clone();
+                    p.last_error = Some(msg.clone());
+                });
+                crate::mirror::push_director_toast(msg, crate::mirror::ToastKind::Warn);
+                if !cfg.exit_on_finish {
+                    scene.pop_requested = true;
+                }
             }
         }
         scene
@@ -592,6 +1109,11 @@ impl OfflineRenderScene {
             .unwrap_or_else(|| PathBuf::from("ffmpeg"));
 
         let mut cmd = Command::new(&ffmpeg_bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         cmd.args([
             "-y",
             "-hide_banner",
@@ -707,7 +1229,7 @@ impl OfflineRenderScene {
 
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
         let handle = thread::Builder::new()
-            .name("phira-ffmpeg-writer".to_string())
+            .name("philive-ffmpeg-writer".to_string())
             .spawn(move || {
                 while let Ok(bytes) = rx.recv() {
                     if stdin.write_all(&bytes).is_err() {
@@ -832,11 +1354,16 @@ impl Scene for OfflineRenderScene {
     }
 
     fn update(&mut self, _tm: &mut TimeManager) -> Result<()> {
-        if !self.finished && is_key_pressed(KeyCode::Escape) {
+        if !self.finished && (is_key_pressed(KeyCode::Escape) || take_abort_offline_render()) {
             self.finished = true;
             self.finish_ffmpeg();
             OFFLINE_RENDERING.store(false, Ordering::Relaxed);
             set_offline_hud_flags(None);
+            update_offline_progress(|p| {
+                p.active = false;
+                p.status = "离线渲染已中止".to_string();
+            });
+            crate::mirror::push_director_toast("离线渲染已中止", crate::mirror::ToastKind::Info);
             self.pop_requested = true;
             return Ok(());
         }
@@ -874,22 +1401,47 @@ impl Scene for OfflineRenderScene {
                         self.game_scene = Some(gs);
                         let wav_ref = mixed_wav.as_ref().map(|(p, sr)| (p.as_path(), *sr));
                         if let Err(err) = self.spawn_ffmpeg(wav_ref) {
-                            self.status_text = format!("启动 ffmpeg 失败: {err}");
+                            let msg = format!("启动 ffmpeg 失败: {err}");
+                            self.status_text = msg.clone();
                             self.finished = true;
                             OFFLINE_RENDERING.store(false, Ordering::Relaxed);
                             set_offline_hud_flags(None);
-                            show_error(err);
+                            update_offline_progress(|p| {
+                                p.active = false;
+                                p.status = msg.clone();
+                                p.last_error = Some(msg.clone());
+                            });
+                            crate::mirror::push_director_toast(msg, crate::mirror::ToastKind::Warn);
+                            if !self.cfg.exit_on_finish {
+                                self.pop_requested = true;
+                            }
                             return Ok(());
                         }
                         self.status_text = format!(
                             "离线渲染中 ({}x{} 2xSSAA @ {}fps | {})...",
                             self.cfg.width, self.cfg.height, self.cfg.fps, self.encoder_name
                         );
+                        update_offline_progress(|p| {
+                            p.total_frames = self.total_frames;
+                            p.encoder = self.encoder_name.clone();
+                            p.status = self.status_text.clone();
+                        });
                     }
                     Err(err) => {
-                        self.status_text = format!("谱面加载失败: {err}");
+                        let msg = format!("谱面加载失败: {err}");
+                        self.status_text = msg.clone();
                         self.finished = true;
-                        show_error(err);
+                        OFFLINE_RENDERING.store(false, Ordering::Relaxed);
+                        set_offline_hud_flags(None);
+                        update_offline_progress(|p| {
+                            p.active = false;
+                            p.status = msg.clone();
+                            p.last_error = Some(msg.clone());
+                        });
+                        crate::mirror::push_director_toast(msg, crate::mirror::ToastKind::Warn);
+                        if !self.cfg.exit_on_finish {
+                            self.pop_requested = true;
+                        }
                     }
                 }
             }
@@ -1022,13 +1574,45 @@ impl Scene for OfflineRenderScene {
                     self.finish_ffmpeg();
                     OFFLINE_RENDERING.store(false, Ordering::Relaxed);
                     set_offline_hud_flags(None);
-                    self.status_text = format!(
+                    let fname = self
+                        .cfg
+                        .output_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("output.mp4")
+                        .to_string();
+                    self.status_text = format!("离线渲染完成: {fname}");
+                    tracing::info!(
                         "离线渲染完成！已输出至: {}",
                         self.cfg.output_path.display()
                     );
-                    tracing::info!("{}", self.status_text);
+                    update_offline_progress(|p| {
+                        p.active = false;
+                        p.frame_idx = self.total_frames;
+                        p.total_frames = self.total_frames;
+                        p.status = self.status_text.clone();
+                        p.output_path = Some(self.cfg.output_path.clone());
+                        p.last_error = None;
+                    });
+                    crate::mirror::push_director_toast(
+                        format!("离线渲染完成: {fname}"),
+                        crate::mirror::ToastKind::Ok,
+                    );
+                    if !self.cfg.exit_on_finish {
+                        self.pop_requested = true;
+                    }
                 }
             }
+            update_offline_progress(|p| {
+                p.frame_idx = self.frame_idx;
+                p.total_frames = self.total_frames;
+            });
+        }
+
+        // In PLD/PLH integrated mode, progress is shown in the Offline Render tab;
+        // do not overwrite or pollute the OBS broadcast monitor canvas!
+        if !self.cfg.exit_on_finish {
+            return Ok(());
         }
 
         {
@@ -1233,7 +1817,7 @@ impl Scene for OfflineRenderSetupScene {
         if self.btn_pick.touch(touch) {
             #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
             {
-                let mut dialog = rfd::FileDialog::new().add_filter("Phira Replay", &["rephi"]);
+                let mut dialog = rfd::FileDialog::new().add_filter("PhiLive Replay", &["rephi"]);
                 let replays_dir = replays_dir_path();
                 if replays_dir.exists() {
                     dialog = dialog.set_directory(&replays_dir);
@@ -1367,6 +1951,7 @@ impl Scene for OfflineRenderSetupScene {
                 let output_path = rephi_path.with_extension("mp4");
                 let cfg = OfflineRenderConfig {
                     rephi_path,
+                    chart_override: None,
                     width,
                     height,
                     fps,
@@ -1604,5 +2189,223 @@ impl Scene for OfflineRenderSetupScene {
 
     fn next_scene(&mut self, _tm: &mut TimeManager) -> NextScene {
         self.next_scene.take().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_raw_frame(
+        res_time: f64,
+        paused: bool,
+        touches: &[(f32, f32)],
+        judgements: &[MirrorJudgeEvent],
+    ) -> Vec<u8> {
+        let t_len = touches.len().min(32);
+        let j_len = judgements.len().min(64);
+        let mut out = Vec::new();
+        out.push(1u8); // state_phase
+        out.push(if paused { 1 } else { 0 });
+        out.extend_from_slice(&res_time.to_le_bytes()); // tm_now
+        out.extend_from_slice(&res_time.to_le_bytes()); // res_time
+        out.push(t_len as u8);
+        for &(x, y) in touches.iter().take(t_len) {
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+        }
+        out.push(j_len as u8);
+        for j in judgements.iter().take(j_len) {
+            match *j {
+                MirrorJudgeEvent::HoldStart {
+                    time,
+                    line_id,
+                    note_id,
+                    perfect,
+                } => {
+                    out.push(0u8);
+                    out.extend_from_slice(&time.to_le_bytes());
+                    out.extend_from_slice(&line_id.to_le_bytes());
+                    out.extend_from_slice(&note_id.to_le_bytes());
+                    out.push(if perfect { 1 } else { 0 });
+                    out.extend_from_slice(&0.0f32.to_le_bytes());
+                }
+                MirrorJudgeEvent::Judged {
+                    time,
+                    line_id,
+                    note_id,
+                    kind,
+                    diff,
+                } => {
+                    out.push(1u8);
+                    out.extend_from_slice(&time.to_le_bytes());
+                    out.extend_from_slice(&line_id.to_le_bytes());
+                    out.extend_from_slice(&note_id.to_le_bytes());
+                    out.push(kind);
+                    out.extend_from_slice(&(diff as f32).to_le_bytes());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_rephi_v2_metadata_hash_reference_no_embedded_chart() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rephi_path = tmp.path().join("sample.rephi");
+
+        let mut info = ChartInfo::default();
+        info.name = "Rrhar'il".to_string();
+        info.level = "AT Lv.16".to_string();
+        let cfg = Config::default();
+
+        let frames = vec![
+            make_raw_frame(
+                1.25,
+                false,
+                &[(0.1, -0.2), (-0.3, 0.4)],
+                &[MirrorJudgeEvent::HoldStart {
+                    time: 1.25,
+                    line_id: 0,
+                    note_id: 1,
+                    perfect: true,
+                }],
+            ),
+            make_raw_frame(
+                2.50,
+                false,
+                &[(0.2, -0.1)],
+                &[
+                    MirrorJudgeEvent::Judged {
+                        time: 2.50,
+                        line_id: 0,
+                        note_id: 1,
+                        kind: 0,
+                        diff: 0.008,
+                    },
+                    MirrorJudgeEvent::Judged {
+                        time: 2.55,
+                        line_id: 1,
+                        note_id: 2,
+                        kind: 1,
+                        diff: -0.045,
+                    },
+                ],
+            ),
+        ];
+
+        save_rephi_to_path(&rephi_path, "deadbeef12345678", &info, &cfg, &frames)
+            .expect("save_rephi_to_path");
+
+        // Inspect manifest: v2, no embedded chart/, contains all judgements & touches
+        let inspected = inspect_rephi_manifest(&rephi_path).expect("inspect_rephi_manifest");
+        assert_eq!(inspected.version, 2);
+        assert_eq!(inspected.chart_hash, "deadbeef12345678");
+        assert_eq!(inspected.chart_name, "Rrhar'il");
+        assert!(!inspected.has_embedded_chart);
+        assert_eq!(inspected.summary.perfect, 1);
+        assert_eq!(inspected.summary.good, 1);
+        assert_eq!(inspected.summary.hold_starts, 1);
+        assert_eq!(inspected.summary.touch_frames, 2);
+        assert_eq!(inspected.summary.total_touches, 3);
+
+        // Verify raw manifest.json directly carries judgements & touches
+        let mut zip = ZipArchive::new(File::open(&rephi_path).unwrap()).unwrap();
+        let mut s = String::new();
+        zip.by_name("manifest.json").unwrap().read_to_string(&mut s).unwrap();
+        let manifest: RephiManifest = serde_json::from_str(&s).unwrap();
+        assert_eq!(manifest.judgements.len(), 3);
+        assert_eq!(manifest.touches.len(), 2);
+
+        // Verify loading with explicit chart directory override succeeds
+        let fake_chart_dir = tmp.path().join("chart_dir");
+        std::fs::create_dir_all(&fake_chart_dir).unwrap();
+        let (loaded_m, loaded_events, resolved_dir) =
+            load_rephi(&rephi_path, Some(&fake_chart_dir)).expect("load_rephi with override");
+        assert_eq!(loaded_m.chart_hash, "deadbeef12345678");
+        assert_eq!(loaded_events.len(), 2);
+        assert_eq!(resolved_dir, fake_chart_dir);
+    }
+
+    #[test]
+    fn test_sanitize_chart_hash_blocks_path_traversal() {
+        assert_eq!(sanitize_chart_hash_dir_name("../../../Windows/System32"), "WindowsSystem32");
+        assert_eq!(sanitize_chart_hash_dir_name("..\\..\\evil"), "evil");
+        assert_eq!(sanitize_chart_hash_dir_name("   /..   "), "unknown_chart");
+        assert_eq!(sanitize_chart_hash_dir_name("ab12_CD-34"), "ab12_CD-34");
+    }
+
+    #[test]
+    fn test_rephi_v1_zip_slip_blocked_and_manifest_fallback_replay() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let canary = tmp.path().join("escaped_evil.txt");
+        let rephi_path = tmp.path().join("legacy_malicious.rephi");
+
+        let manifest = RephiManifest {
+            version: 2,
+            chart_hash: "../../escape_attempt".to_string(),
+            chart_name: "TestSong".to_string(),
+            recorded_at: "2026-12-26T20:00:00+08:00".to_string(),
+            info: ChartInfo::default(),
+            config: Config::default(),
+            duration: 12.5,
+            summary: RephiStats {
+                perfect: 1,
+                good: 0,
+                bad: 0,
+                miss: 0,
+                hold_starts: 0,
+                touch_frames: 1,
+                total_touches: 1,
+                total_frames: 1,
+            },
+            judgements: vec![RephiJudgeRecord::Judged {
+                time: 1.0,
+                line_id: 0,
+                note_id: 0,
+                kind: 0,
+                diff: 0.002,
+            }],
+            touches: vec![RephiTouchFrame {
+                time: 1.0,
+                paused: false,
+                points: vec![[0.0, 0.0]],
+            }],
+        };
+
+        {
+            let f = File::create(&rephi_path).unwrap();
+            let mut zw = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(serde_json::to_string(&manifest).unwrap().as_bytes()).unwrap();
+            zw.start_file("chart/info.yml", opts).unwrap();
+            zw.write_all(b"name: TestSong\n").unwrap();
+            zw.start_file("chart/../../escaped_evil.txt", opts).unwrap();
+            zw.write_all(b"pwned").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let (_m, events, extracted_dir) = load_rephi(&rephi_path, None).expect("load_rephi v1");
+        assert!(!canary.exists(), "Zip-Slip entry must not escape work_dir");
+        assert!(extracted_dir.join("info.yml").exists());
+        assert!(
+            extracted_dir.ends_with("escape_attempt"),
+            "chart_hash directory must be sanitized: {}",
+            extracted_dir.display()
+        );
+        assert!(!events.is_empty());
+    }
+
+    #[test]
+    fn test_decode_fast_frame_truncation_safety() {
+        assert!(decode_fast_frame(&[]).is_none());
+        assert!(decode_fast_frame(&[0u8; 4]).is_none());
+        // Claim 50 touch points in a 15-byte buffer -> must return None without panicking
+        let mut corrupt = Vec::new();
+        corrupt.extend_from_slice(&1.0f64.to_le_bytes());
+        corrupt.push(0); // paused
+        corrupt.extend_from_slice(&50u16.to_le_bytes()); // 50 touches claimed
+        assert!(decode_fast_frame(&corrupt).is_none());
     }
 }

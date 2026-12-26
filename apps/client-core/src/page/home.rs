@@ -123,10 +123,10 @@ impl HomePage {
             let ir = Rect::new(cx - icon_sz / 2., cy - 0.26, icon_sz, icon_sz);
             ui.fill_path(&ir.rounded(0.028), (*self.icons.icon, ir));
 
-            // "/ Phira Live" title
+            // "/ PhiLive" title
             let title_y = ir.bottom() + 0.085;
             let title_r = ui
-                .text("Phira Live")
+                .text("PhiLive")
                 .pos(cx + 0.025, title_y)
                 .anchor(0.5, 0.5)
                 .no_baseline()
@@ -177,7 +177,7 @@ impl HomePage {
             self.bp_card_rects.clear();
             self.bp_confirm_rect = Rect::default();
             s.render_fader(ui, |ui| {
-                ui.text("Phira Live 赛事模式")
+                ui.text("PhiLive 赛事模式")
                     .pos(0.0, -0.10)
                     .anchor(0.5, 0.5)
                     .no_baseline()
@@ -277,7 +277,7 @@ impl HomePage {
 
         // Top Bar: Title (left 9-tap exit / long-press IP) | Series Scoreboard (center) | My Identity (right)
         let top_y = -top + 0.068;
-        ui.text("/ Phira Live")
+        ui.text("/ PhiLive")
             .pos(-0.92, top_y)
             .anchor(0.0, 0.5)
             .no_baseline()

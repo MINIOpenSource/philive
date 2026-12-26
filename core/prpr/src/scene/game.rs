@@ -624,7 +624,7 @@ impl GameScene {
             let h = 1. / res.aspect_ratio;
             if self.tournament_waiting_start || crate::mirror::tablet_tournament_mode() {
                 draw_rectangle(-1., -h, 2., h * 2., Color::new(0.02, 0.04, 0.08, 0.72));
-                // Clean Phira Live "等待比赛开始" overlay card (no pause/retry/exit controls)
+                // Clean PhiLive "等待比赛开始" overlay card (no pause/retry/exit controls)
                 let countdown_ms = crate::mirror::sync_start_remaining_ms();
                 let card_w = 1.22f32;
                 let card_h = if countdown_ms.is_some() { 0.42f32 } else { 0.34f32 };
@@ -1590,6 +1590,7 @@ impl Scene for GameScene {
             self.tournament_judge_cursor = 0;
             self.tournament_extra_views.clear();
             crate::mirror::notify_pc_chart_ready();
+            crate::studio_bus::notify_subscriber_chart_ready();
         }
         #[cfg(target_arch = "wasm32")]
         on_game_start();
@@ -1707,7 +1708,7 @@ impl Scene for GameScene {
                 tm.pause();
                 self.pause_rewind = None;
             } else if !host_paused && tm.paused() {
-                // Standard Phira 3-second rewind pre-roll on tournament resume
+                // Standard 3-second rewind pre-roll on tournament resume
                 let pos = self.music.position();
                 let dst = pos - 3.0;
                 self.res.time -= 3.0;
@@ -1735,6 +1736,7 @@ impl Scene for GameScene {
                 && !crate::mirror::tablet_tournament_mode()
                 && (crate::mirror::sender_enabled() || crate::mirror::receiver_enabled())
                 && !crate::mirror::is_sync_start_ready()
+                && !crate::mirror::has_mid_song_frame_pending()
                 && tm.real_time() < 4.5
             {
                 tm.reset();
@@ -2050,7 +2052,7 @@ impl Scene for GameScene {
                     }
                 }
             }
-            let show_touches = std::env::var("PHIRA_MIRROR_HIDE_TOUCHES").ok().as_deref() != Some("1");
+            let show_touches = std::env::var("PHILIVE_MIRROR_HIDE_TOUCHES").ok().as_deref() != Some("1");
             for ev in crate::mirror::drain_game_events() {
                 match ev {
                     crate::mirror::GameSyncEvent::Reset => {
@@ -2076,11 +2078,20 @@ impl Scene for GameScene {
                         judgements,
                     } => {
                         let effective_res_time = if let Some(unified_t) = tournament_unified_res_t {
-                            // Tournament mode: keep PL/PLT locked to the host's uniform-delay clock
+                            // Tournament mode: keep PLG/PLT locked to the host's uniform-delay clock
                             // so switching cameras never causes chart or timeline jumps!
                             unified_t
                         } else {
-                            if state_phase == 2 && !matches!(self.state, State::Playing | State::Ending) {
+                            if state_phase == 3 && !matches!(self.state, State::Ending) {
+                                self.state = State::Ending;
+                                let end_t = tm_now.max(self.res.track_length + WAIT_TIME);
+                                tm.reset();
+                                tm.seek_to(end_t);
+                                if tm.paused() {
+                                    tm.resume();
+                                }
+                                let _ = self.music.pause();
+                            } else if state_phase == 2 && !matches!(self.state, State::Playing | State::Ending) {
                                 self.res.alpha = 1.0;
                                 self.state = State::Playing;
                                 tm.reset();
@@ -2097,7 +2108,15 @@ impl Scene for GameScene {
                                 tm.reset();
                                 tm.seek_to(tm_now);
                             }
-                            if paused && !tm.paused() {
+                            if matches!(self.state, State::Ending) {
+                                // Never let a brief pause/disconnect during State::Ending stall the settlement transition!
+                                if tm.paused() {
+                                    tm.resume();
+                                }
+                                if tm_now > tm.now() + 0.04 {
+                                    tm.seek_to(tm_now);
+                                }
+                            } else if paused && !tm.paused() {
                                 tm.pause();
                                 let _ = self.music.pause();
                             } else if !paused && tm.paused() {
@@ -2106,20 +2125,22 @@ impl Scene for GameScene {
                                     let _ = self.music.play();
                                 }
                             }
-                            if paused {
-                                // Lock tm.now() to tablet's exact paused timestamp so PC never twitches!
-                                if (tm.now() - tm_now).abs() > 1e-4 {
-                                    tm.seek_to(tm_now);
-                                }
-                            } else {
-                                if (tm.now() - tm_now).abs() > 0.04 {
-                                    tm.seek_to(tm_now);
-                                }
-                                if matches!(self.state, State::Playing)
-                                    && tm_now >= 0.0
-                                    && (self.music.position() - tm_now).abs() > 0.08
-                                {
-                                    let _ = self.music.seek_to(tm_now);
+                            if !matches!(self.state, State::Ending) {
+                                if paused {
+                                    // Lock tm.now() to tablet's exact paused timestamp so PC never twitches!
+                                    if (tm.now() - tm_now).abs() > 1e-4 {
+                                        tm.seek_to(tm_now);
+                                    }
+                                } else {
+                                    if (tm.now() - tm_now).abs() > 0.04 {
+                                        tm.seek_to(tm_now);
+                                    }
+                                    if matches!(self.state, State::Playing)
+                                        && tm_now >= 0.0
+                                        && (self.music.position() - tm_now).abs() > 0.08
+                                    {
+                                        let _ = self.music.seek_to(tm_now);
+                                    }
                                 }
                             }
                             self.res.time = res_time;
@@ -2189,10 +2210,13 @@ impl Scene for GameScene {
                                     note_id,
                                     perfect,
                                 } => {
+                                    let silent_catchup = jt + 0.35 < effective_res_time;
                                     if let Some(line) = self.chart.lines.get_mut(line_id as usize) {
                                         if let Some(note) = line.notes.get_mut(note_id as usize) {
                                             if matches!(note.judge, crate::judge::JudgeStatus::NotJudged) {
-                                                note.hitsound.play(&mut self.res);
+                                                if !silent_catchup {
+                                                    note.hitsound.play(&mut self.res);
+                                                }
                                                 note.judge = crate::judge::JudgeStatus::Hold(
                                                     perfect,
                                                     jt,
@@ -2211,6 +2235,7 @@ impl Scene for GameScene {
                                     kind,
                                     diff,
                                 } => {
+                                    let silent_catchup = jt + 0.35 < effective_res_time;
                                     let tj = crate::mirror::MirrorJudgeEvent::to_judgement(kind);
                                     if (line_id as usize) < self.chart.lines.len()
                                         && (note_id as usize) < self.chart.lines[line_id as usize].notes.len()
@@ -2226,11 +2251,14 @@ impl Scene for GameScene {
                                             note.object.set_time(jt);
                                             note.judge = crate::judge::JudgeStatus::Judged;
                                         }
+                                        self.judge.commit(jt, tj, line_id, note_id, diff);
+                                        if silent_catchup {
+                                            continue;
+                                        }
                                         let line = &self.chart.lines[line_id as usize];
                                         let note = &line.notes[note_id as usize];
                                         let is_hold = matches!(note.kind, crate::core::NoteKind::Hold { .. });
                                         let line_tr = line.now_transform(&self.res, &self.chart.lines);
-                                        self.judge.commit(jt, tj, line_id, note_id, diff);
                                         let play_sfx = match tj {
                                             crate::judge::Judgement::Perfect => {
                                                 let rot = note.rotation(line);
@@ -2302,10 +2330,10 @@ impl Scene for GameScene {
             }
             if let Some(unified_t) = tournament_unified_res_t {
                 // Tournament Mode Broadcast Delay Line:
-                // Render PL, PLT, touches, and hit effects strictly at `T_play = T_host - (max_rtt * 2 + 50ms)`.
+                // Render PLG, PLT, touches, and hit effects strictly at `T_play = T_host - (max_rtt * 2 + 50ms)`.
                 // On camera switch (slot change), instantaneously rebuild Judge, Chart note states, and PLT in 1 frame!
                 let active_slot = crate::mirror::get_active_hub_slot();
-                let show_touches = std::env::var("PHIRA_MIRROR_HIDE_TOUCHES").ok().as_deref() != Some("1");
+                let show_touches = std::env::var("PHILIVE_MIRROR_HIDE_TOUCHES").ok().as_deref() != Some("1");
                 if show_touches {
                     self.touch_points = crate::mirror::get_slot_touches_at(active_slot, unified_t);
                 } else {
@@ -2427,7 +2455,7 @@ impl Scene for GameScene {
                 let (_vmode, vslots) = crate::mirror::resolve_tournament_view_slots();
                 let extra_slots: Vec<u8> = vslots.into_iter().filter(|&s| s != active_slot).collect();
                 self.tournament_extra_views.retain(|v| extra_slots.contains(&v.slot));
-                let show_touches = std::env::var("PHIRA_MIRROR_HIDE_TOUCHES").ok().as_deref() != Some("1");
+                let show_touches = std::env::var("PHILIVE_MIRROR_HIDE_TOUCHES").ok().as_deref() != Some("1");
 
                 for eslot in extra_slots {
                     if let Some(idx) = self.tournament_extra_views.iter().position(|v| v.slot == eslot) {

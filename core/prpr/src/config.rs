@@ -146,7 +146,7 @@ impl Config {
         if let Some(flag) = self.autoplay {
             self.mods.set(Mods::AUTOPLAY, flag);
         }
-        // Phira Live always runs offline without multiplayer services
+        // PhiLive always runs offline without multiplayer services
         self.offline_mode = true;
         self.mp_enabled = false;
         #[cfg(target_env = "ohos")]

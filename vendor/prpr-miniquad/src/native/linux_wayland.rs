@@ -460,7 +460,31 @@ where
             libegl.eglGetProcAddress.expect("non-null function pointer")(name.as_ptr() as _)
         });
 
-        if payload.display.decoration_manager.is_null() == false {
+        if !crate::native::custom_chrome::is_enabled() {
+            if payload.display.decoration_manager.is_null() == false {
+                let server_decoration: *mut extensions::xdg_decoration::zxdg_toplevel_decoration_v1 = wl_request_constructor!(
+                    payload.display.client,
+                    payload.display.decoration_manager,
+                    extensions::xdg_decoration::zxdg_decoration_manager_v1::get_toplevel_decoration,
+                    &extensions::xdg_decoration::zxdg_toplevel_decoration_v1_interface,
+                    payload.display.xdg_toplevel
+                );
+                assert!(server_decoration.is_null() == false);
+
+                wl_request!(
+                    payload.display.client,
+                    server_decoration,
+                    extensions::xdg_decoration::zxdg_toplevel_decoration_v1::set_mode,
+                    extensions::xdg_decoration::ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+                );
+            } else {
+                payload.display.decorations = Some(decorations::Decorations::new(
+                    &mut payload.display,
+                    conf.window_width,
+                    conf.window_height,
+                ));
+            }
+        } else if payload.display.decoration_manager.is_null() == false {
             let server_decoration: *mut extensions::xdg_decoration::zxdg_toplevel_decoration_v1 = wl_request_constructor!(
                 payload.display.client,
                 payload.display.decoration_manager,
@@ -468,20 +492,14 @@ where
                 &extensions::xdg_decoration::zxdg_toplevel_decoration_v1_interface,
                 payload.display.xdg_toplevel
             );
-            assert!(server_decoration.is_null() == false);
-
-            wl_request!(
-                payload.display.client,
-                server_decoration,
-                extensions::xdg_decoration::zxdg_toplevel_decoration_v1::set_mode,
-                extensions::xdg_decoration::ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
-            );
-        } else {
-            payload.display.decorations = Some(decorations::Decorations::new(
-                &mut payload.display,
-                conf.window_width,
-                conf.window_height,
-            ));
+            if !server_decoration.is_null() {
+                wl_request!(
+                    payload.display.client,
+                    server_decoration,
+                    extensions::xdg_decoration::zxdg_toplevel_decoration_v1::set_mode,
+                    extensions::xdg_decoration::ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                );
+            }
         }
 
         payload.context = Some(crate::GraphicsContext::new(false));
@@ -497,6 +515,37 @@ where
             let (mut context, event_handler) = payload.context();
             event_handler.as_mut().unwrap().update(&mut context);
             event_handler.as_mut().unwrap().draw(&mut context);
+
+            match crate::native::custom_chrome::take_pending_action() {
+                1 => {
+                    wl_request!(
+                        payload.display.client,
+                        payload.display.xdg_toplevel,
+                        extensions::xdg_shell::xdg_toplevel::set_minimized
+                    );
+                }
+                2 => {
+                    let next = !crate::native::custom_chrome::is_maximized();
+                    crate::native::custom_chrome::set_maximized_state(next);
+                    if next {
+                        wl_request!(
+                            payload.display.client,
+                            payload.display.xdg_toplevel,
+                            extensions::xdg_shell::xdg_toplevel::set_maximized
+                        );
+                    } else {
+                        wl_request!(
+                            payload.display.client,
+                            payload.display.xdg_toplevel,
+                            extensions::xdg_shell::xdg_toplevel::unset_maximized
+                        );
+                    }
+                }
+                3 => {
+                    payload.display.closed = true;
+                }
+                _ => {}
+            }
 
             (libegl.eglSwapBuffers.unwrap())(egl_display, egl_surface);
         }

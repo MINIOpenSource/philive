@@ -1,40 +1,67 @@
-# Phira Live
+# PhiLive
 
-基于 [Phira](https://github.com/TeamFlos/phira)（v0.8.3）衍生的音游客户端与直播/赛事套件，由 **MINI OpenSource** 维护，**kaokao221** 负责开发。
+基于 [Phira](https://github.com/TeamFlos/phira)（v0.8.3）衍生的音游客户端、直播与赛事套件。由 **MINI OpenSource** 维护，**kaokao221** 开发。
 
-## 组成
+## 组件
 
-- **PLS（Phira Live Server，Windows）**：单文件接收端与导播台，包含画面合成（PL / PLT / PLM）、Spout2 推流、多设备赛事同步、网页监看（`:29488`）、SMTC 广播与离线视频渲染。
-- **PLC（Phira Live Client，Windows / Android / HarmonyOS / iOS）**：本地谱面客户端，支持局域网直连 PLS、默认 / Phigros / 课题模式判定与赛事模式。
+- **PLC（PhiLive Client）**：客户端。
+- **PLS（PhiLive Server）**：服务端。
+- **PLR（PhiLive Renderer）**：画面渲染与输出端（支持 Spout2 与 Syphon 输出）。
+- **PLD（PhiLive Dashboard）**：导播控制台。
+- **PLH（PhiLive Hub）**：服务端、渲染器与导播控制台一体化版本。
+- **bili-relay**：哔哩哔哩直播开放平台代签中转守护程序。
+
+### 画面分区
+
+- **PLG（PhiLive Game）**：主游戏与结算画面。
+- **PLT（PhiLive Tap）**：顶部轨道、误差与直方图。
+- **PLM（PhiLive Meta）**：排队、弹幕、动态与实时战况。
 
 ## 发布产物
 
-| 平台 | 文件名 | 说明 |
-| :--- | :--- | :--- |
-| Windows Server | `PLS-<version>.exe` | 单文件可执行程序 |
-| Windows Client | `PLC-<version>.exe` | 单文件可执行程序 |
-| Android (arm64) | `PLC-<version>.apk` | 已使用调试证书签名 |
-| HarmonyOS (arm64) | `PLC-<version>.hap` | 未签名 HAP，需自行签名安装 |
-| iOS / iPadOS (arm64) | `PLC-<version>.ipa` | 未签名 IPA，需自签或巨魔安装 |
+### `PLC`
+
+| 平台 | 文件名 |
+| :--- | :--- |
+| Windows (`x86` / `x86_64` / `arm64`) | `PLC-<ver>-windows-<arch>.exe` |
+| Linux (`x86` / `x86_64` / `arm64`) | `PLC-<ver>-linux-<arch>` |
+| Android (`arm64-v8a` / `armeabi-v7a`) | `PLC-<ver>-android-<abi>.apk` |
+| iOS / iPadOS (`arm64`) | `PLC-<ver>-ios-arm64.ipa` |
+| HarmonyOS (`arm64`) | `PLC-<ver>-ohos-arm64.hap` |
+
+### `PLS` / `PLR` / `PLD` / `PLH`
+
+| 平台 | 文件名 |
+| :--- | :--- |
+| Windows (`x86` / `x86_64` / `arm64`) | `<COMP>-<ver>-windows-<arch>.exe` |
+| Linux (`x86` / `x86_64` / `arm64`) | `<COMP>-<ver>-linux-<arch>` |
+| macOS (`arm64` / `x86_64`) | `<COMP>-<ver>-macos-<arch>` |
+| HarmonyOS (`arm64`) | `<COMP>-<ver>-ohos-arm64.hap` |
 
 ## 目录结构
 
 ```text
 ├── apps/
-│   ├── client-core/   # 四端共用客户端核心
-│   ├── client-win/    # Windows 单文件客户端
-│   └── server-win/    # Windows 单文件服务端
-├── core/              # prpr 核心引擎与辅助 crate
-├── platforms/         # Android / HarmonyOS / iOS 平台壳
-├── scripts/           # 本地构建脚本
-├── assets/            # 共享资源
-└── vendor/            # 修改后的 miniquad 与 sasa
+│   ├── client-core/   # 多端客户端核心
+│   ├── client-win/    # PLC 桌面端
+│   ├── server-win/    # PLS
+│   ├── plr/           # PLR
+│   ├── pld/           # PLD
+│   ├── plh/           # PLH
+│   └── bili-relay/    # B 站开放平台代签服务 (Go)
+├── core/              # prpr 引擎与基础库
+├── platforms/         # Android / HarmonyOS / iOS 工程
+├── scripts/           # 构建与测试脚本
+├── assets/            # 资源文件
+└── vendor/            # 第三方源码
 ```
 
-## 开发与构建
+## 文档
 
-参见 [DEVELOPMENT.md](DEVELOPMENT.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+- 构建与测试：[DEVELOPMENT.md](DEVELOPMENT.md)
+- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
+- 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ## 协议与声明
 
-本项目遵循 [GPL-3.0](LICENSE) 协议，基于 `TeamFlos/phira`（v0.8.3）衍生，与 Phira 官方、南京鸽游网络有限公司及《Phigros》官方无关联。
+本项目采用 [GPL-3.0](LICENSE) 协议，基于 `TeamFlos/phira`（v0.8.3）衍生，与 Phira 官方、南京鸽游网络有限公司及《Phigros》官方无关联。

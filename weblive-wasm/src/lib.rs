@@ -1,4 +1,4 @@
-//! Pure Rust WebAssembly (wasm32-unknown-unknown) 1x native renderer for Phira WebLive:
+//! Pure Rust WebAssembly (wasm32-unknown-unknown) 1x native renderer for PhiLive WebLive:
 //! - `render_plt_wasm`: renders upper PLT 4-lane timeline, multi-note gold highlights,
 //!   nonlinear ±80/±160ms hit-error graph, anti-aliased dots, EMA trend curve, NPS bar, 32-bin histogram.
 //! - `render_prpr_wasm`: renders lower prpr core playfield (rotated judge lines, Tap/Hold/Drag/Flick notes,

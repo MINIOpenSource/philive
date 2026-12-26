@@ -21,10 +21,12 @@ use crate::{
 use anyhow::{Error, Result};
 use cfg_if::cfg_if;
 #[cfg(not(target_arch = "wasm32"))]
-use inputbox::{
-    backend::{default_backend, Backend},
-    InputBox,
-};
+use inputbox::InputBox;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(target_os = "android", target_os = "ios", target_env = "ohos")
+))]
+use inputbox::backend::{default_backend, Backend};
 #[cfg(target_arch = "wasm32")]
 use crate::inputbox::{
     backend::{default_backend, Backend},
@@ -162,6 +164,7 @@ pub static INPUT_CANCELLED: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(not(target_arch = "wasm32"))]
 pub static CHOSEN_FILE: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
 
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32"))]
 fn show_inputbox(config: InputBox, backend: &dyn Backend) {
     let result = config.show_with_async(backend, |result| match result {
         Ok(Some(text)) => {
@@ -182,7 +185,7 @@ fn show_inputbox(config: InputBox, backend: &dyn Backend) {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
 struct DesktopInputModal {
     id: String,
     title: String,
@@ -202,7 +205,7 @@ struct DesktopInputModal {
     cancel_btn: crate::ui::RectButton,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
 impl DesktopInputModal {
     fn new(id: String, config: InputBox<'_>) -> Self {
         let text = config.default.into_owned();
@@ -551,10 +554,10 @@ impl DesktopInputModal {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
 static DESKTOP_INPUT: Mutex<Option<DesktopInputModal>> = Mutex::new(None);
 
-#[cfg(target_os = "windows")]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
 fn finish_desktop_input(modal: DesktopInputModal, confirmed: bool) {
     if confirmed {
         INPUT_TEXT.lock().unwrap().1 = Some(modal.text);
@@ -580,11 +583,11 @@ pub fn request_input(id: impl Into<String>, mut config: InputBox) {
     if config.ok_label.is_none() {
         config = config.ok_label(ttl!("confirm"));
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
     {
         *DESKTOP_INPUT.lock().unwrap() = Some(DesktopInputModal::new(id, config));
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32"))]
     show_inputbox(config, &*default_backend());
 }
 
@@ -869,7 +872,7 @@ impl Main {
             }
         }
         Judge::on_new_frame();
-        // In PC broadcast receiver mode, mouse clicks belong to PLD (Phira Live Dashboard)
+        // In PC broadcast receiver mode, mouse clicks belong to PLD (PhiLive Dashboard)
         // unless an offline-render setup UI or modal error dialog is active.
         let suppress_offscreen_touches = crate::mirror::receiver_enabled()
             && !crate::rephi::is_offline_ui_active()
@@ -880,7 +883,7 @@ impl Main {
             Judge::get_touches()
         };
         touches.iter_mut().for_each(f);
-        #[cfg(target_os = "windows")]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
         {
             let mut finished: Option<(DesktopInputModal, bool)> = None;
             let mut active = false;
@@ -986,7 +989,7 @@ impl Main {
                     dialog.render(&mut ui, self.tm.now() as _);
                 }
             });
-            #[cfg(target_os = "windows")]
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
             if let Ok(mut guard) = DESKTOP_INPUT.lock() {
                 if let Some(modal) = guard.as_mut() {
                     modal.render(&mut ui);
@@ -1048,7 +1051,7 @@ impl Main {
         // closures captured their state, so drop it instead of letting it
         // overlay the crash scene and swallow its touches.
         DIALOG.with(|it| *it.borrow_mut() = None);
-        #[cfg(target_os = "windows")]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
         if let Ok(mut guard) = DESKTOP_INPUT.lock() {
             *guard = None;
         }

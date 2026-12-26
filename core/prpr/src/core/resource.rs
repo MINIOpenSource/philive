@@ -25,6 +25,8 @@ use std::{
 pub const MAX_SIZE: usize = 512; // larger batching buffer reduces GL draw calls on mobile GPUs
 pub static DPI_VALUE: AtomicU32 = AtomicU32::new(250);
 pub const BUFFER_SIZE: usize = 1024;
+pub const BUILTIN_RESPACK_A: &str = "@philive-a";
+pub const BUILTIN_RESPACK_B: &str = "@philive-b";
 
 #[inline]
 fn default_scale() -> f32 {
@@ -195,15 +197,12 @@ pub struct ResourcePack {
 
 impl ResourcePack {
     pub async fn from_path<T: AsRef<Path>>(path: Option<T>) -> Result<Self> {
-        Self::load(
-            if let Some(path) = path {
-                crate::fs::fs_from_file(path.as_ref())?
-            } else {
-                crate::fs::fs_from_assets("respack/")?
-            }
-            .deref_mut(),
-        )
-        .await
+        let mut fs: Box<dyn FileSystem> = match path.as_ref().and_then(|p| p.as_ref().to_str()) {
+            None | Some(BUILTIN_RESPACK_A) => crate::fs::fs_from_assets("respack/")?,
+            Some(BUILTIN_RESPACK_B) => crate::fs::fs_from_assets("respack_b/")?,
+            Some(_) => crate::fs::fs_from_file(path.unwrap().as_ref())?,
+        };
+        Self::load(fs.deref_mut()).await
     }
 
     pub async fn load(fs: &mut dyn FileSystem) -> Result<Self> {

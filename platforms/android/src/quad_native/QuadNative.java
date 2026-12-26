@@ -21,7 +21,7 @@ public class QuadNative {
     public native static void surfaceOnKeyUp(int keycode);
     public native static void surfaceOnCharacter(int character);
 
-    // Phira extensions
+    // PhiLive extensions
     public native static void initializeEnvironment();
     public native static void prprActivityOnPause();
     public native static void prprActivityOnResume();

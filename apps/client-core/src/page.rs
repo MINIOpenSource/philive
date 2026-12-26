@@ -226,6 +226,7 @@ impl ChartItem {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub enum ChartType {
     Downloaded,
     Imported,
@@ -316,10 +317,6 @@ impl Fader {
         self.progress_scaled(t, 1.)
     }
 
-    pub fn roll_back(&mut self) {
-        self.index = self.index.saturating_sub(1);
-    }
-
     pub fn render<R>(&mut self, ui: &mut Ui, t: f32, f: impl FnOnce(&mut Ui) -> R) -> R {
         let p = self.progress(t - self.index as f32 * Self::DELTA);
         let (dy, alpha) = (p * self.distance, 1. - p.abs());
@@ -351,7 +348,7 @@ impl Fader {
             let p = self.progress_scaled(t, 1.6);
             let tp = tp + h * p - h / 2.;
             let mut x = -0.87;
-            if s == "PHIRA" {
+            if s == "PHILIVE" {
                 x -= ui.back_rect().w;
             }
             for c in s.chars() {
@@ -365,7 +362,7 @@ impl Fader {
                     .w
                     + 0.012;
             }
-            if s == "PHIRA" {
+            if s == "PHILIVE" {
                 ui.text(concat!('v', env!("CARGO_PKG_VERSION")))
                     .pos(x + 0.01, tp + h - 0.027)
                     .anchor(0., 1.)
@@ -399,11 +396,6 @@ impl SFader {
     pub fn goto(&mut self, t: f32, scene: impl Scene + 'static) {
         self.time = t;
         self.next_scene = Some(NextScene::Overlay(Box::new(scene)));
-    }
-
-    pub fn next(&mut self, t: f32, next: NextScene) {
-        self.time = t;
-        self.next_scene = Some(next);
     }
 
     pub fn enter(&mut self, t: f32) {

@@ -63,7 +63,6 @@ struct FolderItem {
 
 pub struct FavoritesPage {
     icons: Arc<Icons>,
-    rank_icons: [SafeTexture; 8],
 
     folders: Vec<FolderItem>,
     scroll: Scroll,
@@ -122,10 +121,9 @@ pub struct FavoritesPage {
 }
 
 impl FavoritesPage {
-    pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8], active_folder: Option<usize>, chosen_cover: Option<Result<i32, String>>) -> Self {
+    pub fn new(icons: Arc<Icons>, _rank_icons: [SafeTexture; 8], active_folder: Option<usize>, chosen_cover: Option<Result<i32, String>>) -> Self {
         let mut page = Self {
             icons,
-            rank_icons,
 
             folders: Vec::new(),
             scroll: Scroll::new(),

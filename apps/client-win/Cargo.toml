@@ -1,11 +1,12 @@
 [package]
-name = "phira-live-client"
+name = "philive-client"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
+description = { workspace = true }
 
 [dependencies]
-phira = { workspace = true, features = ["video"] }
+philive = { workspace = true, features = ["video"] }
 prpr = { workspace = true, features = ["log", "video", "client"] }
 zstd = "0.13"
 

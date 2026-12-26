@@ -1,4 +1,4 @@
-//! Built-in WebLive HTTP/SSE server (port 29488) for Phira Live:
+//! Built-in WebLive HTTP/SSE server (port 29488) for PhiLive:
 //! - Serves a self-contained split-screen HTML5 Canvas 2D page (1x native CSS resolution, no supersampling)
 //! - Upper pane: Web PLT (4-lane note timeline, multi-note highlight, NPS, nonlinear error graph, EMA, 32-bin histogram)
 //! - Draggable horizontal divider to adjust upper/lower split height (persisted in localStorage)
@@ -197,7 +197,7 @@ pub fn push_prpr_frame(frame: WebPrprFrame) {
 }
 
 fn build_snapshot() -> WebLiveSnapshot {
-    let (prpr_frame, cover_ver, lan_ip) = if let Ok(g) = state().lock() {
+    let (_prpr_frame, cover_ver, lan_ip) = if let Ok(g) = state().lock() {
         (g.prpr_frame.clone(), g.cover_ver, g.lan_ip.clone())
     } else {
         (None, 0, String::new())
@@ -269,16 +269,16 @@ fn load_cover_bytes() -> Option<(Vec<u8>, &'static str)> {
     Some((bytes, "image/jpeg"))
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
 pub fn start_server() {}
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub fn start_server() {
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let _ = std::thread::Builder::new()
-        .name("phira-weblive".to_string())
+        .name("philive-weblive".to_string())
         .spawn(|| {
             let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -302,16 +302,16 @@ pub fn start_server() {
         });
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 static WEBLIVE_WASM: &[u8] = include_bytes!("../../../weblive-wasm/dist/weblive_wasm.wasm");
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 static PRPR_WEBLIVE_WASM: &[u8] = include_bytes!("../../../weblive-wasm/dist/prpr-weblive.wasm");
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 static GL_JS: &str = include_str!("../../../vendor/prpr-miniquad/js/gl.js");
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -338,7 +338,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 fn safe_join(root: &std::path::Path, rel: &str) -> Option<PathBuf> {
     let decoded = percent_decode(rel);
     let mut p = root.to_path_buf();
@@ -352,7 +352,7 @@ fn safe_join(root: &std::path::Path, rel: &str) -> Option<PathBuf> {
     Some(p)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 fn resolve_assets_root() -> Option<PathBuf> {
     let cwd_assets = PathBuf::from("assets");
     if cwd_assets.is_dir() {
@@ -375,7 +375,7 @@ fn resolve_assets_root() -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 fn guess_mime(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".png") {
@@ -403,7 +403,7 @@ fn guess_mime(path: &str) -> &'static str {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 async fn handle_client(mut stream: tokio::net::TcpStream) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut raw = Vec::with_capacity(4096);
@@ -460,11 +460,40 @@ async fn handle_client(mut stream: tokio::net::TcpStream) {
     if method == "OPTIONS" && clean_path.starts_with("/api/live/") {
         let _ = stream
             .write_all(
-                b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             )
             .await;
         let _ = stream.flush().await;
         return;
+    }
+
+    let auth_header = req_head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case("authorization") {
+            Some(v.trim())
+        } else {
+            None
+        }
+    });
+    let http_auth_role = if clean_path.starts_with("/api/live/") {
+        Some(crate::auth::AuthRole::LiveEventApi)
+    } else if clean_path.starts_with("/api/") || clean_path == "/events" {
+        Some(crate::auth::AuthRole::WebLive)
+    } else {
+        None
+    };
+    if let Some(role) = http_auth_role {
+        if let Err(err) = crate::auth::verify_http_request(role, auth_header, query) {
+            let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", err);
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.flush().await;
+            return;
+        }
     }
 
     match (method, clean_path) {
@@ -720,16 +749,30 @@ async fn handle_client(mut stream: tokio::net::TcpStream) {
                     }
                 }
             }
-            // Serve static Phira assets (fonts, respack, icons, etc.) from embedded pack or assets/
+            // Serve static PhiLive assets (fonts, respack, icons, etc.) from embedded pack or assets/
             let rel = clean_path
                 .strip_prefix("/assets/")
                 .or_else(|| clean_path.strip_prefix('/'))
                 .unwrap_or("");
             if !rel.is_empty() {
                 let decoded = percent_decode(rel);
-                let disk_bytes = resolve_assets_root()
-                    .and_then(|root| safe_join(&root, rel))
-                    .and_then(|p| std::fs::read(p).ok());
+                #[cfg(target_env = "ohos")]
+                let ohos_bytes = if decoded.contains("..") {
+                    None
+                } else {
+                    std::fs::read(format!(
+                        "/data/storage/el1/bundle/entry/resources/resfile/assets/{decoded}"
+                    ))
+                    .ok()
+                };
+                #[cfg(not(target_env = "ohos"))]
+                let ohos_bytes: Option<Vec<u8>> = None;
+
+                let disk_bytes = ohos_bytes.or_else(|| {
+                    resolve_assets_root()
+                        .and_then(|root| safe_join(&root, rel))
+                        .and_then(|p| std::fs::read(p).ok())
+                });
                 let bytes_opt = disk_bytes.or_else(|| {
                     if decoded.contains("..") {
                         None
@@ -762,7 +805,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Phira WebLive</title>
+<title>PhiLive WebLive</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #0c0f18; color: #f2f6ff; font-family: "Segoe UI", system-ui, sans-serif; }
@@ -838,7 +881,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   <div id="wait-cover-wrap"><img id="wait-cover" alt=""></div>
   <div id="wait-title-row">
     <div id="wait-accent"></div>
-    <div id="wait-title">Phira Live</div>
+    <div id="wait-title">PhiLive</div>
   </div>
   <div id="wait-status-row">
     <span id="wait-status" class="idle">等待选歌</span>
@@ -878,7 +921,7 @@ const pltTextCanvas = document.getElementById('pltText');
 const pltWasmCtx = pltWasmCanvas.getContext('2d');
 const pltTextCtx = pltTextCanvas.getContext('2d');
 
-let splitRatio = parseFloat(localStorage.getItem('phira_weblive_split') || '0.22');
+let splitRatio = parseFloat(localStorage.getItem('philive_weblive_split') || '0.22');
 if (!isFinite(splitRatio) || splitRatio < 0.10 || splitRatio > 0.55) splitRatio = 0.22;
 
 function resizeCanvases() {
@@ -911,7 +954,7 @@ splitter.addEventListener('pointerdown', (e) => {
 window.addEventListener('pointermove', (e) => {
   if (!dragging) return;
   splitRatio = Math.max(0.10, Math.min(0.55, e.clientY / window.innerHeight));
-  localStorage.setItem('phira_weblive_split', splitRatio.toFixed(4));
+  localStorage.setItem('philive_weblive_split', splitRatio.toFixed(4));
   applySplit();
 });
 window.addEventListener('pointerup', () => {
@@ -920,7 +963,7 @@ window.addEventListener('pointerup', () => {
 });
 splitter.addEventListener('dblclick', () => {
   splitRatio = 0.22;
-  localStorage.setItem('phira_weblive_split', '0.22');
+  localStorage.setItem('philive_weblive_split', '0.22');
   applySplit();
 });
 window.addEventListener('resize', applySplit);

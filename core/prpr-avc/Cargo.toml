@@ -19,3 +19,6 @@ sasa = { workspace = true, default-features = false }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
 sasa = { workspace = true, default-features = false, features = ["ohos"] }
+
+[lints]
+workspace = true

@@ -4,7 +4,7 @@ import { BusinessError } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 
 const DOMAIN = 0x0000;
-const TAG = "Phira-Kiosk";
+const TAG = "PhiLive-Kiosk";
 const ADMIN_ABILITY_NAME = "EnterpriseAdminAbility";
 
 let isKioskWhitelistConfigured = false;

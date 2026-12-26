@@ -100,7 +100,10 @@ impl ResPackPage {
     pub fn new(icons: Arc<Icons>) -> Result<Self> {
         MainScene::take_imported_respack();
         let dir = dir::respacks()?;
-        let mut items = vec![ResPackItem::new(None, tl!("default").into_owned())];
+        let mut items = vec![
+            ResPackItem::new(Some(PathBuf::from(prpr::core::BUILTIN_RESPACK_A)), "PhiLive A".to_owned()),
+            ResPackItem::new(Some(PathBuf::from(prpr::core::BUILTIN_RESPACK_B)), "PhiLive B".to_owned()),
+        ];
         let data = get_data_mut();
         data.respacks = data
             .respacks
@@ -204,14 +207,14 @@ impl Page for ResPackPage {
             .show();
             return Ok(true);
         }
-        if self.index != 0 && self.export_btn.touch(touch, t) {
+        if self.index >= 2 && self.export_btn.touch(touch, t) {
             let name = sanitize_filename(&self.items[self.index].name);
             self.export_path = self.items[self.index].path.clone();
             request_export(format!("{name}.zip"));
             return Ok(true);
         }
         if self.delete_btn.touch(touch, t) {
-            if self.index == 0 {
+            if self.index < 2 {
                 show_message(tl!("cant-delete-builtin")).error();
                 return Ok(true);
             }
@@ -247,7 +250,7 @@ impl Page for ResPackPage {
         if self.should_delete.fetch_and(false, Ordering::Relaxed) {
             std::fs::remove_dir_all(self.items[self.index].path.as_ref().unwrap())?;
             self.items.remove(self.index);
-            get_data_mut().respacks.remove(self.index - 1);
+            get_data_mut().respacks.remove(self.index - 2);
             self.index -= 1;
             get_data_mut().respack_id = self.index;
             save_data()?;
@@ -486,7 +489,7 @@ impl Page for ResPackPage {
                     ui.fill_rect(r, (*self.icons.info, r, ScaleType::Fit));
                 });
             }
-            if self.index != 0 {
+            if self.index >= 2 {
                 let size = 0.06;
                 let font_size = 0.56;
                 let pad = 0.02;

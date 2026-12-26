@@ -69,10 +69,10 @@ pub fn read_asset(rel_path: &str) -> Option<Vec<u8>> {
 }
 
 /// Resolve the per-role desktop runtime data directory:
-/// - Windows: `%APPDATA%\PhiraLive\<role>` (fallback `%USERPROFILE%\.phira-live\<role>`)
-/// - Other desktops: `~/.phira-live/<role>`
+/// - Windows: `%APPDATA%\PhiLive\<role>` (fallback `%USERPROFILE%\.philive\<role>`)
+/// - Other desktops: `~/.philive/<role>`
 pub fn desktop_app_dir(role: &str) -> PathBuf {
-    if let Some(override_dir) = std::env::var_os("PHIRA_LIVE_DATA_DIR") {
+    if let Some(override_dir) = std::env::var_os("PHILIVE_DATA_DIR") {
         let p = PathBuf::from(override_dir).join(role);
         let _ = std::fs::create_dir_all(&p);
         return p;
@@ -80,12 +80,12 @@ pub fn desktop_app_dir(role: &str) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            let p = PathBuf::from(appdata).join("PhiraLive").join(role);
+            let p = PathBuf::from(appdata).join("PhiLive").join(role);
             let _ = std::fs::create_dir_all(&p);
             return p;
         }
         if let Some(profile) = std::env::var_os("USERPROFILE") {
-            let p = PathBuf::from(profile).join(".phira-live").join(role);
+            let p = PathBuf::from(profile).join(".philive").join(role);
             let _ = std::fs::create_dir_all(&p);
             return p;
         }
@@ -93,12 +93,12 @@ pub fn desktop_app_dir(role: &str) -> PathBuf {
     #[cfg(not(target_os = "windows"))]
     {
         if let Some(home) = std::env::var_os("HOME") {
-            let p = PathBuf::from(home).join(".phira-live").join(role);
+            let p = PathBuf::from(home).join(".philive").join(role);
             let _ = std::fs::create_dir_all(&p);
             return p;
         }
     }
-    let fallback = PathBuf::from(format!("phira-live-{role}"));
+    let fallback = PathBuf::from(format!("philive-{role}"));
     let _ = std::fs::create_dir_all(&fallback);
     fallback
 }

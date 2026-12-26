@@ -1,6 +1,6 @@
 {
   modelVersion: '6.0.0',
-  description: 'Please describe the basic information.',
+  description: 'PhiLive HarmonyOS application project.',
   dependencies: {},
   devDependencies: {
     "@ohos/hypium": '1.0.24',

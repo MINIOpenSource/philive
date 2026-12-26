@@ -1,0 +1,133 @@
+name: Test
+
+on:
+  push:
+    tags-ignore:
+      - '*'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  relay-go:
+    name: Go Relay (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache-dependency-path: apps/bili-relay/go.mod
+
+      - name: Vet & Test Bilibili Relay
+        working-directory: apps/bili-relay
+        run: |
+          go vet ./...
+          go test -v ./...
+
+  rust-linux:
+    name: Rust Suite (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libwayland-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Minimal Static FFmpeg (x86_64-unknown-linux-gnu)
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/x86_64-unknown-linux-gnu
+          key: ffmpeg-min-x86_64-unknown-linux-gnu-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg
+        run: bash scripts/build-minimal-ffmpeg.sh x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-linux-x86_64
+          save-if: true
+
+      - name: Workspace Check
+        run: cargo check --workspace --exclude prpr-weblive --tests
+
+      - name: Unit & L10n Tests
+        run: |
+          cargo test -p prpr --features "server client log" --lib
+          cargo test -p prpr --test l10n
+          cargo test -p prpr-l10n -p prpr-auto-offset -p philive
+
+      - name: Network Stability & StudioBus Integration Tests
+        run: cargo test -p prpr --features "server client" --test network_stability -- --nocapture
+
+  rust-windows:
+    name: Rust Suite (Windows x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC Developer Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: false
+          install: make diffutils tar curl
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Minimal Static FFmpeg (x86_64-pc-windows-msvc)
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/x86_64-pc-windows-msvc
+          key: ffmpeg-min-x86_64-pc-windows-msvc-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg
+        shell: msys2 {0}
+        env:
+          MSYS2_PATH_TYPE: inherit
+        run: |
+          CL_DIR="$(dirname "$(command -v cl.exe)")"
+          export PATH="$CL_DIR:$PATH"
+          bash scripts/build-minimal-ffmpeg.sh x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-win-x86_64
+          save-if: true
+
+      - name: Workspace Check
+        run: cargo check --workspace --exclude prpr-weblive --tests
+
+      - name: Unit & L10n Tests
+        run: |
+          cargo test -p prpr --features "server client log" --lib
+          cargo test -p prpr --test l10n
+          cargo test -p prpr-l10n -p prpr-auto-offset -p philive
+
+      - name: Network Stability & StudioBus Integration Tests
+        run: cargo test -p prpr --features "server client" --test network_stability -- --nocapture

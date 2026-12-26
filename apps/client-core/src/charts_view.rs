@@ -215,7 +215,7 @@ impl ChartsView {
         NEED_UPDATE.fetch_and(false, Ordering::Relaxed)
     }
 
-    pub fn touch(&mut self, touch: &Touch, t: f32, rt: f32) -> Result<bool> {
+    pub fn touch(&mut self, touch: &Touch, t: f32, _rt: f32) -> Result<bool> {
         if self.chart_menu.showing() {
             self.chart_menu.touch(touch, t);
             return Ok(true);

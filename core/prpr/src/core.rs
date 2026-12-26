@@ -44,7 +44,7 @@ mod render;
 pub use render::{copy_fbo, internal_id, MSRenderTarget};
 
 mod resource;
-pub use resource::{NoteStyle, ParticleEmitter, ResPackInfo, Resource, ResourcePack, BUFFER_SIZE, DPI_VALUE};
+pub use resource::{BUILTIN_RESPACK_A, BUILTIN_RESPACK_B, NoteStyle, ParticleEmitter, ResPackInfo, Resource, ResourcePack, BUFFER_SIZE, DPI_VALUE};
 #[cfg(target_arch = "wasm32")]
 pub use resource::preload_wasm_static_assets;
 

@@ -34,14 +34,14 @@ pub const TABLET_UDP_PORT: u16 = 29482;
 pub const TCP_PORT: u16 = 29483;
 pub const TABLET_TCP_PORT: u16 = 29484;
 pub const MIRROR_PROTOCOL_VERSION: u16 = 3;
-const DISCOVER_MAGIC: &[u8] = b"PHIRA_MIRROR_DISCOVER_V2";
-const REPLY_PREFIX: &str = "PHIRA_MIRROR_TCP:";
-const PING_MAGIC: &[u8] = b"PHIRA_MIRROR_PING_V3";
-const PONG_PREFIX: &str = "PHIRA_MIRROR_PONG_V3:";
-const TOURNAMENT_DISCOVER_MAGIC: &[u8] = b"PHIRA_MIRROR_TOURNAMENT_DISCOVER_V1";
-const TOURNAMENT_REPLY_PREFIX: &str = "PHIRA_MIRROR_TOURNAMENT_TCP:";
-const TOURNAMENT_PING_MAGIC: &[u8] = b"PHIRA_MIRROR_TOURNAMENT_PING_V1";
-const TOURNAMENT_PONG_PREFIX: &str = "PHIRA_MIRROR_TOURNAMENT_PONG_V1:";
+const DISCOVER_MAGIC: &[u8] = b"PHILIVE_MIRROR_DISCOVER_V2";
+const REPLY_PREFIX: &str = "PHILIVE_MIRROR_TCP:";
+const PING_MAGIC: &[u8] = b"PHILIVE_MIRROR_PING_V3";
+const PONG_PREFIX: &str = "PHILIVE_MIRROR_PONG_V3:";
+const TOURNAMENT_DISCOVER_MAGIC: &[u8] = b"PHILIVE_MIRROR_TOURNAMENT_DISCOVER_V1";
+const TOURNAMENT_REPLY_PREFIX: &str = "PHILIVE_MIRROR_TOURNAMENT_TCP:";
+const TOURNAMENT_PING_MAGIC: &[u8] = b"PHILIVE_MIRROR_TOURNAMENT_PING_V1";
+const TOURNAMENT_PONG_PREFIX: &str = "PHILIVE_MIRROR_TOURNAMENT_PONG_V1:";
 
 const FRAME_JSON: u8 = 1;
 const FRAME_BIN: u8 = 2;
@@ -108,6 +108,8 @@ enum ClientMsg {
         slot_hint: Option<u8>,
         #[serde(default)]
         tournament_mode: bool,
+        #[serde(default)]
+        auth: Option<crate::auth::AuthProof>,
     },
     Ping,
     PrepareChart {
@@ -186,6 +188,11 @@ enum HostMsg {
         assigned_slot: u8,
         #[serde(default)]
         hub_mode: bool,
+        #[serde(default)]
+        resumed_active_chart: bool,
+    },
+    AuthRejected {
+        reason: String,
     },
     ChartReady,
     JudgementAck {
@@ -467,6 +474,26 @@ fn read_bytes_with_progress(
 /// Polls up to `first_byte_wait` for the start of a frame (consuming 0 bytes on idle timeout so
 /// framing never desynchronizes), then reads the remainder tolerating packet-loss stalls up to
 /// `body_stall_limit` since the last received byte.
+pub fn write_frame_wire(stream: &mut TcpStream, tag: u8, payload: &[u8]) -> std::io::Result<()> {
+    write_frame(stream, tag, payload)
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn read_frame_poll_wire(
+    stream: &mut TcpStream,
+    first_byte_wait: Duration,
+    body_stall_limit: Duration,
+) -> std::io::Result<(u8, Vec<u8>)> {
+    read_frame_poll(stream, first_byte_wait, body_stall_limit)
+}
+
+pub fn read_frame_blocking_wire(
+    stream: &mut TcpStream,
+    max_stall: Duration,
+) -> std::io::Result<(u8, Vec<u8>)> {
+    read_frame_blocking(stream, max_stall)
+}
+
 fn read_frame_poll(
     stream: &mut TcpStream,
     first_byte_wait: Duration,
@@ -533,14 +560,14 @@ fn write_json<T: Serialize>(stream: &mut TcpStream, msg: &T) -> std::io::Result<
 
 // ==================== GLOBAL TOASTS & CONNECTION STATUS ====================
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum ToastKind {
     Info,
     Ok,
     Warn,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct PeerChartPreview {
     pub name: String,
     pub composer: String,
@@ -566,6 +593,8 @@ static PC_CHART_READY: AtomicBool = AtomicBool::new(false);
 static HOST_SEND_READY: AtomicBool = AtomicBool::new(false);
 static HOST_AUDIO_OFFLOAD: AtomicBool = AtomicBool::new(false);
 static HOST_ENABLE_SHADER: AtomicBool = AtomicBool::new(true);
+/// 0 = 跟随客户端动效 (default), 1 = 强制 PhiLive A, 2 = 强制 PhiLive B
+static HOST_RESPACK_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static HOST_SEND_OFFLOAD: AtomicBool = AtomicBool::new(false);
 static TABLET_AUDIO_OFFLOAD: AtomicBool = AtomicBool::new(false);
 static ENDING_ACTION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -795,6 +824,27 @@ struct NormalActiveSession {
     client_id: String,
     conn_seq: u64,
     disconnect_epoch: u64,
+    /// Full deduplicated judgement history for the active normal-mode song (used for mid-song PLR/PLD catch-up).
+    judgement_history: Vec<MirrorJudgeEvent>,
+    seen_judgements: std::collections::HashSet<(u32, u32, u8)>,
+    /// Latest `(state_phase, tm_now, res_time, paused)` observed from PLC.
+    latest_frame: Option<(u8, f64, f64, bool)>,
+}
+
+impl NormalActiveSession {
+    fn clear_active_playback(&mut self) {
+        self.active_chart = None;
+        self.disconnect_epoch = 0;
+        self.judgement_history.clear();
+        self.seen_judgements.clear();
+        self.latest_frame = None;
+    }
+
+    fn reset_playback_progress(&mut self) {
+        self.judgement_history.clear();
+        self.seen_judgements.clear();
+        self.latest_frame = None;
+    }
 }
 
 static NEXT_CONN_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -810,7 +860,7 @@ pub fn set_normal_disconnect_grace_ms(ms: u64) {
     NORMAL_DISCONNECT_GRACE_MS.store(ms.clamp(100, 120_000), Ordering::SeqCst);
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TournamentChartBriefing {
     pub info: ChartInfo,
     pub chart_hash: String,
@@ -865,9 +915,26 @@ static HOST_TOURNAMENT_MODE: AtomicBool = AtomicBool::new(false);
 static HOST_TOURNAMENT_CHART: OnceCell<Mutex<Option<(PathBuf, String, ChartInfo)>>> = OnceCell::new();
 static TOURNAMENT_CHART_BRIEFING: OnceCell<Mutex<Option<TournamentChartBriefing>>> = OnceCell::new();
 static OPEN_OFFLINE_RENDER_REQ: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "server")]
+static START_OFFLINE_RENDER_REQ: OnceCell<Mutex<Option<crate::rephi::OfflineRenderConfig>>> = OnceCell::new();
 
 pub fn request_open_offline_render() {
     OPEN_OFFLINE_RENDER_REQ.store(true, Ordering::SeqCst);
+}
+
+#[cfg(feature = "server")]
+pub fn request_start_offline_render(cfg: crate::rephi::OfflineRenderConfig) {
+    let cell = START_OFFLINE_RENDER_REQ.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = cell.lock() {
+        *g = Some(cfg);
+    }
+}
+
+#[cfg(feature = "server")]
+fn take_start_offline_render_request() -> Option<crate::rephi::OfflineRenderConfig> {
+    START_OFFLINE_RENDER_REQ
+        .get()
+        .and_then(|c| c.lock().ok().and_then(|mut g| g.take()))
 }
 
 fn take_open_offline_render_request() -> bool {
@@ -1095,6 +1162,7 @@ pub fn host_tournament_finish_settlement() {
             g.game_events.push_back(GameSyncEvent::ChartEnd);
         }
     }
+    emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd));
 }
 
 fn judge_mode_to_u8(m: crate::config::JudgeMode) -> u8 {
@@ -1148,7 +1216,7 @@ pub fn host_tournament_toggle_pause() -> bool {
     } else {
         let paused_at = HOST_TOURNAMENT_PAUSED_AT_MS.swap(0, Ordering::SeqCst);
         if paused_at > 0 && now > paused_at {
-            // Add +3000ms for standard Phira 3-second rewind pre-roll on resume!
+            // Add +3000ms for standard 3-second rewind pre-roll on resume!
             HOST_TOURNAMENT_PAUSED_ACC_MS.fetch_add((now - paused_at) + 3000, Ordering::SeqCst);
         }
         // Apply any RTT delay changes opportunistically right across the 3s resume pre-roll, then re-lock!
@@ -1209,6 +1277,7 @@ pub fn host_tournament_abort_match() {
             g.game_events.push_back(GameSyncEvent::ChartEnd);
         }
     }
+    emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd));
     push_toast("已提前结束", ToastKind::Warn);
 }
 
@@ -1284,10 +1353,16 @@ pub fn set_host_tournament_mode(enabled: bool) {
                 g.game_events.push_back(GameSyncEvent::ChartEnd);
             }
         }
+        emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd));
     }
 }
 
 pub fn get_host_tournament_chart_name() -> Option<String> {
+    if is_remote_studio_subscriber() {
+        return REMOTE_TOURNAMENT_CHART_NAME
+            .get()
+            .and_then(|c| c.lock().ok().and_then(|g| g.clone()));
+    }
     HOST_TOURNAMENT_CHART
         .get()
         .and_then(|c| c.lock().ok().and_then(|g| g.as_ref().map(|(_, _, info)| info.name.clone())))
@@ -1377,9 +1452,55 @@ pub fn has_tablet_tournament_launch() -> bool {
 }
 
 fn tablet_tournament_cache_root() -> PathBuf {
-    let p = std::env::temp_dir().join("phira_tournament_charts");
+    let p = std::env::temp_dir().join("philive_tournament_charts");
     let _ = std::fs::create_dir_all(&p);
     p
+}
+
+#[cfg(unix)]
+fn unix_enumerate_lan_ipv4() -> Vec<(String, std::net::Ipv4Addr, std::net::Ipv4Addr)> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut ifap) != 0 || ifap.is_null() {
+            return out;
+        }
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            if !ifa.ifa_addr.is_null() && !ifa.ifa_name.is_null() {
+                let fam = (*ifa.ifa_addr).sa_family as i32;
+                let flags = ifa.ifa_flags as i32;
+                let is_up = (flags & libc::IFF_UP) != 0;
+                let is_loopback = (flags & libc::IFF_LOOPBACK) != 0;
+                if is_up && !is_loopback && fam == libc::AF_INET {
+                    let name = std::ffi::CStr::from_ptr(ifa.ifa_name)
+                        .to_string_lossy()
+                        .into_owned();
+                    if !is_ignored_adapter(&name, &name) {
+                        let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                        let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                        if is_private_lan_ipv4(ip) {
+                            let mask = if !ifa.ifa_netmask.is_null()
+                                && (*ifa.ifa_netmask).sa_family as i32 == libc::AF_INET
+                            {
+                                let msin = &*(ifa.ifa_netmask as *const libc::sockaddr_in);
+                                std::net::Ipv4Addr::from(u32::from_be(msin.sin_addr.s_addr))
+                            } else {
+                                std::net::Ipv4Addr::new(255, 255, 255, 0)
+                            };
+                            if !out.iter().any(|(_, existing, _)| *existing == ip) {
+                                out.push((name, ip, mask));
+                            }
+                        }
+                    }
+                }
+            }
+            cur = ifa.ifa_next;
+        }
+        libc::freeifaddrs(ifap);
+    }
+    out
 }
 
 pub fn list_valid_lan_ips() -> Vec<(String, String)> {
@@ -1401,6 +1522,15 @@ pub fn list_valid_lan_ips() -> Vec<(String, String)> {
                         }
                     }
                 }
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        for (name, ip, _) in unix_enumerate_lan_ipv4() {
+            let ip_s = ip.to_string();
+            if !out.iter().any(|(_, existing): &(String, String)| existing == &ip_s) {
+                out.push((name, ip_s));
             }
         }
     }
@@ -1791,6 +1921,7 @@ pub fn host_tournament_dispatch_chart_dir(
             g.game_events.push_back(GameSyncEvent::ChartEnd);
         }
     }
+    emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd));
 
     let judge_mode = HOST_TOURNAMENT_JUDGE_MODE.load(Ordering::Relaxed);
     let count = hub_broadcast_cmd(HostCmd::SendChart {
@@ -1804,8 +1935,35 @@ pub fn host_tournament_dispatch_chart_dir(
     Ok(chart_name)
 }
 
+/// Imports a `.pez`/`.zip` chart into the local cache and pushes it to the connected tablet(s)
+/// in Normal Mode (without toggling Tournament Mode).
+pub fn host_send_chart_zip_to_tablet(zip_bytes: &[u8]) -> Result<String> {
+    let mut hasher = Sha256::new();
+    hasher.update(zip_bytes);
+    let tmp_hash = hex::encode(&hasher.finalize()[..12]);
+    let tmp = mirror_cache_root().join(format!("drop_{tmp_hash}.pez"));
+    std::fs::write(&tmp, zip_bytes)?;
+    let extracted = extract_chart_zip_to_cache(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    let (chart_dir, chart_hash, info) = extracted?;
+    let chart_name = info.name.clone();
+    let judge_mode = HOST_TOURNAMENT_JUDGE_MODE.load(Ordering::Relaxed);
+    let count = hub_broadcast_cmd(HostCmd::SendChart {
+        chart_hash,
+        chart_name: chart_name.clone(),
+        info,
+        chart_dir,
+        judge_mode,
+    });
+    if count == 0 {
+        anyhow::bail!("当前没有已连接的平板设备");
+    }
+    push_toast(format!("已发送谱面《{chart_name}》到平板 ({count} 台)"), ToastKind::Ok);
+    Ok(chart_name)
+}
+
 pub fn host_tournament_start_all() -> Result<usize> {
-    let Some((chart_dir, _hash, info)) = HOST_TOURNAMENT_CHART
+    let Some((chart_dir, chart_hash, info)) = HOST_TOURNAMENT_CHART
         .get()
         .and_then(|c| c.lock().ok().and_then(|g| g.clone()))
     else {
@@ -1848,15 +2006,20 @@ pub fn host_tournament_start_all() -> Result<usize> {
         if let Ok(mut g) = shared.lock() {
             g.game_events.clear();
             g.transfer_progress = None;
-            g.pending_launch = Some((chart_dir, info, host_cfg));
+            g.pending_launch = Some((chart_dir, info.clone(), host_cfg.clone()));
         }
     }
+    emit_studio_bus_event(StudioBusEvent::LaunchChart {
+        chart_hash,
+        info,
+        config: host_cfg,
+    });
     push_toast(format!("已下发同步开打指令（{sent} 台设备，延迟已锁定 {delay_ms}ms）"), ToastKind::Ok);
     Ok(sent)
 }
 
 /// Computes complete tournament settlement data for all seats + detailed track judgements for `requested_slot`,
-/// enabling instant 1-frame live player switching on the settlement screen for both PL and PLT!
+/// enabling instant 1-frame live player switching on the settlement screen for both PLG and PLT!
 pub fn compute_tournament_settlement(requested_slot: u8) -> Option<TournamentSettlementSnapshot> {
     let total_notes_global = HOST_TOURNAMENT_TOTAL_NOTES.load(Ordering::Relaxed);
     let is_challenge = host_tournament_judge_mode() == crate::config::JudgeMode::Challenge;
@@ -2120,7 +2283,7 @@ pub fn list_hub_clients() -> Vec<ClientSessionInfo> {
 }
 
 /// Returns per-device tournament state sampled at the delayed broadcast playback time
-/// `T_play = T_host - (max_rtt * 2 + 50ms)` so PLM stays 100% in sync with PL, PLT, and audio.
+/// `T_play = T_host - (max_rtt * 2 + 50ms)` so PLM stays 100% in sync with PLG, PLT, and audio.
 /// PLD continues to call `list_hub_clients()` to show zero-delay live telemetry.
 pub fn list_hub_clients_delayed() -> Vec<ClientSessionInfo> {
     let delayed_t = tournament_host_clock_sec().flatten();
@@ -2431,7 +2594,7 @@ pub fn cycle_hub_client_team(client_id: &str) {
     }
 }
 
-/// Resolves the 1, 2, or 4 player slots to render on PL according to `TournamentViewMode`.
+/// Resolves the 1, 2, or 4 player slots to render on PLG according to `TournamentViewMode`.
 pub fn resolve_tournament_view_slots() -> (crate::tournament::TournamentViewMode, Vec<u8>) {
     let mode = crate::tournament::get_view_mode();
     let clients = list_hub_clients();
@@ -2599,7 +2762,8 @@ pub fn read_text_from_clipboard() -> Option<String> {
 
 #[cfg(not(windows))]
 pub fn read_text_from_clipboard() -> Option<String> {
-    None
+    let ctx = unsafe { macroquad::window::get_internal_gl() }.quad_context;
+    ctx.clipboard_get()
 }
 
 #[cfg(windows)]
@@ -2640,7 +2804,10 @@ pub fn copy_text_to_clipboard(text: &str) {
 }
 
 #[cfg(not(windows))]
-pub fn copy_text_to_clipboard(_text: &str) {}
+pub fn copy_text_to_clipboard(text: &str) {
+    let ctx = unsafe { macroquad::window::get_internal_gl() }.quad_context;
+    ctx.clipboard_set(text);
+}
 
 pub const VCAM_UDP_URL: &str = "udp://127.0.0.1:29490?fifo_size=5000000&overrun_nonfatal=1";
 pub const TAP_STREAM_UDP_URL: &str = "udp://127.0.0.1:29491?fifo_size=5000000&overrun_nonfatal=1";
@@ -2708,11 +2875,22 @@ pub fn get_peer_status_tag() -> Option<String> {
 }
 
 fn set_preview_cover_path(path: Option<PathBuf>) {
+    let bytes_opt = if !is_remote_studio_subscriber() {
+        path.as_ref().and_then(|p| std::fs::read(p).ok())
+    } else {
+        None
+    };
     let cell = PREVIEW_COVER_PATH.get_or_init(|| Mutex::new(None));
     if let Ok(mut g) = cell.lock() {
         *g = path;
     }
-    PREVIEW_COVER_VER.fetch_add(1, Ordering::SeqCst);
+    let next_ver = PREVIEW_COVER_VER.fetch_add(1, Ordering::SeqCst) + 1;
+    if !is_remote_studio_subscriber() {
+        emit_studio_bus_event(StudioBusEvent::PreviewCoverBytes {
+            ver: next_ver,
+            bytes: bytes_opt,
+        });
+    }
 }
 
 pub fn get_preview_cover_path() -> Option<PathBuf> {
@@ -2752,6 +2930,25 @@ pub fn host_shader_enabled() -> bool {
 pub fn toggle_host_shader_enabled() -> bool {
     let next = !HOST_ENABLE_SHADER.load(Ordering::SeqCst);
     HOST_ENABLE_SHADER.store(next, Ordering::SeqCst);
+    next
+}
+
+/// 0 = 跟随客户端, 1 = PhiLive A, 2 = PhiLive B
+pub fn host_respack_mode() -> u8 {
+    HOST_RESPACK_MODE.load(Ordering::Relaxed) % 3
+}
+
+pub fn host_respack_mode_label(mode: u8) -> &'static str {
+    match mode % 3 {
+        1 => "PhiLive A",
+        2 => "PhiLive B",
+        _ => "跟随客户端",
+    }
+}
+
+pub fn cycle_host_respack_mode() -> u8 {
+    let next = (HOST_RESPACK_MODE.load(Ordering::SeqCst) + 1) % 3;
+    HOST_RESPACK_MODE.store(next, Ordering::SeqCst);
     next
 }
 
@@ -2899,9 +3096,13 @@ pub fn send_status(status: impl Into<String>) {
 }
 
 pub(crate) fn push_toast(msg: impl Into<String>, kind: ToastKind) {
+    let m = msg.into();
     let q = TOAST_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()));
     if let Ok(mut guard) = q.lock() {
-        guard.push_back((msg.into(), kind));
+        guard.push_back((m.clone(), kind.clone()));
+    }
+    if !is_remote_studio_subscriber() && receiver_enabled() {
+        emit_studio_bus_event(StudioBusEvent::DirectorToast { msg: m, kind });
     }
 }
 
@@ -2966,10 +3167,51 @@ pub fn is_in_game_scene() -> bool {
     IN_GAME_SCENE.load(Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum StudioNodeRole {
+    /// Combined single-process host (`PLS` + `PLR` + `PLD` in one process, or tests)
+    Monolithic = 0,
+    /// `PLS`: Headless hub server owning client sockets, tournament state, queue/danmaku, WebLive, and StudioBus
+    Server = 1,
+    /// `PLR`: `2x SSAA` `3072x2160` broadcast renderer + audio output + Spout2/Syphon/Window
+    Renderer = 2,
+    /// `PLD`: `1x SSAA` director console with embedded half-pixel `1x SSAA` preview (audio muted by default)
+    Dashboard = 3,
+    /// `PLC`: Client mode (disables host receiver even when `prpr/server` feature is compiled in)
+    Client = 4,
+}
+
+static STUDIO_NODE_ROLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new({
+    #[cfg(all(feature = "client", not(feature = "server")))]
+    {
+        4
+    }
+    #[cfg(not(all(feature = "client", not(feature = "server"))))]
+    {
+        0
+    }
+});
+static PLD_MONITOR_AUDIO_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_studio_node_role(role: StudioNodeRole) {
+    STUDIO_NODE_ROLE.store(role as u8, Ordering::SeqCst);
+}
+
+pub fn studio_node_role() -> StudioNodeRole {
+    match STUDIO_NODE_ROLE.load(Ordering::Relaxed) {
+        1 => StudioNodeRole::Server,
+        2 => StudioNodeRole::Renderer,
+        3 => StudioNodeRole::Dashboard,
+        4 => StudioNodeRole::Client,
+        _ => StudioNodeRole::Monolithic,
+    }
+}
+
 pub fn sender_enabled() -> bool {
     #[cfg(feature = "client")]
     {
-        true
+        studio_node_role() == StudioNodeRole::Client
+            || !cfg!(feature = "server")
     }
     #[cfg(not(feature = "client"))]
     {
@@ -2978,19 +3220,41 @@ pub fn sender_enabled() -> bool {
 }
 
 pub fn receiver_enabled() -> bool {
-    #[cfg(any(feature = "server", target_arch = "wasm32"))]
+    #[cfg(target_arch = "wasm32")]
     {
         true
     }
-    #[cfg(not(any(feature = "server", target_arch = "wasm32")))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "server"))]
+    {
+        studio_node_role() != StudioNodeRole::Client
+    }
+    #[cfg(all(not(target_arch = "wasm32"), not(feature = "server")))]
     {
         false
     }
 }
 
+pub fn is_remote_studio_subscriber() -> bool {
+    matches!(studio_node_role(), StudioNodeRole::Renderer | StudioNodeRole::Dashboard)
+}
+
+pub fn pld_monitor_audio_enabled() -> bool {
+    PLD_MONITOR_AUDIO_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn toggle_pld_monitor_audio() -> bool {
+    let next = !PLD_MONITOR_AUDIO_ENABLED.load(Ordering::SeqCst);
+    PLD_MONITOR_AUDIO_ENABLED.store(next, Ordering::SeqCst);
+    next
+}
+
 pub fn ensure_started() {
     if receiver_enabled() {
-        init_receiver();
+        if !is_remote_studio_subscriber() {
+            init_receiver();
+        } else {
+            let _ = RECEIVER_SHARED.get_or_init(|| Mutex::new(ReceiverShared::default()));
+        }
     } else if sender_enabled() {
         let _ = global_sender();
     }
@@ -3073,10 +3337,26 @@ pub fn set_host_audio_prefs(f: impl FnOnce(&mut HostAudioPrefs)) {
 }
 
 pub fn get_local_lan_ip() -> String {
+    if is_remote_studio_subscriber() {
+        if let Some(ip) = REMOTE_STUDIO_LAN_IP
+            .get()
+            .and_then(|c| c.lock().ok().and_then(|g| g.clone()))
+        {
+            return ip;
+        }
+    }
     local_lan_ip()
 }
 
 pub fn get_valid_lan_ips() -> Vec<(String, String)> {
+    if is_remote_studio_subscriber() {
+        if let Some(ips) = REMOTE_STUDIO_VALID_IPS
+            .get()
+            .and_then(|c| c.lock().ok().and_then(|g| g.clone()))
+        {
+            return ips;
+        }
+    }
     list_valid_lan_ips()
 }
 
@@ -3086,6 +3366,7 @@ pub fn list_output_audio_devices() -> Vec<String> {
 }
 
 #[cfg(not(any(target_os = "android", target_env = "ohos", target_arch = "wasm32")))]
+#[allow(deprecated)]
 pub fn list_output_audio_devices() -> Vec<String> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let host = cpal::default_host();
@@ -3126,7 +3407,12 @@ struct EphemeralFastState {
 
 struct SenderOutboxState {
     launch_epoch: u64,
+    /// Active song launch metadata retained until `enqueue_chart_end`, so reconnecting
+    /// to a fresh/restarted PLS (or after grace expiry) can automatically re-upload & catch up mid-song.
+    active_launch: Option<(u64, Option<PathBuf>, ChartInfo, Config)>,
     pending_launch: Option<(u64, Option<PathBuf>, ChartInfo, Config)>,
+    /// Full ordered judgement history for the current song, retained for mid-song full replay on fresh server.
+    full_judgement_history: Vec<MirrorJudgeEvent>,
     judgement_spool: VecDeque<(u64, MirrorJudgeEvent)>,
     seen_outbound_keys: std::collections::HashSet<(u32, u32, u8)>,
     next_judge_seq: u64,
@@ -3141,12 +3427,29 @@ struct SenderOutboxState {
 
 impl SenderOutboxState {
     fn reset_judgement_window(&mut self) {
+        self.full_judgement_history.clear();
         self.judgement_spool.clear();
         self.seen_outbound_keys.clear();
         self.next_judge_seq = 0;
         self.sent_judge_seq = 0;
         self.acked_judge_seq = 0;
         self.raw_fast_inject.clear();
+    }
+
+    fn rebuild_spool_for_mid_song_catchup(&mut self) {
+        if let Some(active) = self.active_launch.clone() {
+            if self.pending_launch.is_none() {
+                self.pending_launch = Some(active);
+            }
+        }
+        self.judgement_spool.clear();
+        self.next_judge_seq = 0;
+        self.sent_judge_seq = 0;
+        self.acked_judge_seq = 0;
+        for ev in &self.full_judgement_history {
+            self.next_judge_seq += 1;
+            self.judgement_spool.push_back((self.next_judge_seq, ev.clone()));
+        }
     }
 
     fn apply_judgement_ack(&mut self, acked_count: u32) {
@@ -3175,7 +3478,9 @@ impl Default for SenderOutboxState {
     fn default() -> Self {
         Self {
             launch_epoch: 0,
+            active_launch: None,
             pending_launch: None,
+            full_judgement_history: Vec::new(),
             judgement_spool: VecDeque::new(),
             seen_outbound_keys: std::collections::HashSet::new(),
             next_judge_seq: 0,
@@ -3461,6 +3766,7 @@ impl SenderContext {
                     ClientMsg::Reset | ClientMsg::ChartEnd | ClientMsg::ChartReady
                 )
             });
+            g.active_launch = Some((ep, chart_dir.clone(), info.clone(), config.clone()));
             g.pending_launch = Some((ep, chart_dir, info, config));
         }
         self.wake();
@@ -3479,6 +3785,9 @@ impl SenderContext {
         if let Ok(mut g) = self.outbox.lock() {
             for j in judgements {
                 if g.seen_outbound_keys.insert(j.dedup_key()) {
+                    if g.full_judgement_history.len() < 65536 {
+                        g.full_judgement_history.push(j.clone());
+                    }
                     if g.judgement_spool.len() >= 32768 {
                         g.judgement_spool.pop_front();
                     }
@@ -3531,6 +3840,7 @@ impl SenderContext {
             self.local_chart_ready.store(false, Ordering::SeqCst);
         }
         if let Ok(mut g) = self.outbox.lock() {
+            g.active_launch = None;
             g.pending_launch = None;
             // Keep `judgement_spool` intact so final-note hits flush right BEFORE `ClientMsg::ChartEnd`!
             g.control_queue.retain(|m| !matches!(m, ClientMsg::ChartEnd));
@@ -3823,7 +4133,7 @@ fn spawn_sender_context(
 
     if bind_inbound_ports {
         thread::Builder::new()
-            .name("phira-mirror-tablet-udp".to_string())
+            .name("philive-mirror-tablet-udp".to_string())
             .spawn(move || {
                 let Ok(sock) = UdpSocket::bind(("0.0.0.0", TABLET_UDP_PORT)) else {
                     return;
@@ -3846,7 +4156,7 @@ fn spawn_sender_context(
             .ok();
 
         thread::Builder::new()
-            .name("phira-mirror-tablet-tcp".to_string())
+            .name("philive-mirror-tablet-tcp".to_string())
             .spawn(move || {
                 let Ok(listener) = TcpListener::bind(("0.0.0.0", TABLET_TCP_PORT)) else {
                     return;
@@ -3889,9 +4199,9 @@ fn spawn_sender_context(
     let worker_ctx = std::sync::Arc::clone(&ctx);
     thread::Builder::new()
         .name(if is_global {
-            "phira-mirror-sender".to_string()
+            "philive-mirror-sender".to_string()
         } else {
-            format!("phira-test-sender-{}", worker_ctx.client_id)
+            format!("philive-test-sender-{}", worker_ctx.client_id)
         })
         .spawn(move || run_sender_worker(worker_ctx, wakeup_rx, inbound_rx, bind_inbound_ports))
         .ok();
@@ -3979,6 +4289,8 @@ fn run_sender_worker(
             } else {
                 "Windows"
             };
+            let client_id = ctx.effective_client_id();
+            let auth = crate::auth::build_proof(crate::auth::AuthRole::Client, &client_id);
             ClientMsg::Hello {
                 device: if tm {
                     format!("Tournament {platform_name}")
@@ -3988,10 +4300,11 @@ fn run_sender_worker(
                 screen_w,
                 screen_h,
                 protocol_version: MIRROR_PROTOCOL_VERSION,
-                client_id: ctx.effective_client_id(),
+                client_id,
                 player_name: ctx.player_name.clone(),
                 slot_hint: None,
                 tournament_mode: tm,
+                auth,
             }
         };
 
@@ -4103,17 +4416,34 @@ fn run_sender_worker(
                                 if let Ok(msg) = serde_json::from_slice::<HostMsg>(&payload) {
                                     match msg {
                                         HostMsg::Ping => {}
-                                        HostMsg::HelloAck { assigned_slot, .. } => {
+                                        HostMsg::HelloAck {
+                                            assigned_slot,
+                                            resumed_active_chart,
+                                            ..
+                                        } => {
                                             handshake_complete = true;
                                             consecutive_failures = 0;
                                             if let Ok(mut g) = ctx.outbox.lock() {
-                                                g.rewind_unacked_on_disconnect();
+                                                if !ctx.is_tournament()
+                                                    && !resumed_active_chart
+                                                    && g.active_launch.is_some()
+                                                {
+                                                    g.rebuild_spool_for_mid_song_catchup();
+                                                } else {
+                                                    g.rewind_unacked_on_disconnect();
+                                                }
                                             }
                                             ctx.set_assigned_slot(assigned_slot);
                                             reject_backoff_until = None;
                                             last_reject_toast = None;
                                             if let Some(ip) = pending_peer_ip.take() {
-                                                ctx.set_connected(Some(ip));
+                                                ctx.set_connected(Some(ip.clone()));
+                                                if ctx.is_global && ctx.is_in_active_game() {
+                                                    push_toast(
+                                                        format!("已连接服务端: {ip}"),
+                                                        ToastKind::Ok,
+                                                    );
+                                                }
                                             }
                                             if ctx.is_tournament() {
                                                 if ctx.tournament_status().as_deref().is_some_and(|s| {
@@ -4360,6 +4690,16 @@ fn run_sender_worker(
                                             }
                                             break;
                                         }
+                                        HostMsg::AuthRejected { reason } => {
+                                            disconnected = true;
+                                            pending_peer_ip = None;
+                                            last_host_addr = None;
+                                            reject_backoff_until = Some(Instant::now() + Duration::from_secs(5));
+                                            if ctx.is_global {
+                                                push_toast(format!("鉴权失败: {reason}"), ToastKind::Warn);
+                                            }
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -4586,6 +4926,7 @@ fn run_sender_worker(
             }
 
             if disconnected {
+                let was_connected = handshake_complete;
                 tcp = None;
                 handshake_complete = false;
                 pending_peer_ip = None;
@@ -4595,6 +4936,9 @@ fn run_sender_worker(
                 cleanup_incomplete_tournament_rx(&ctx, &mut tournament_pending_meta);
                 if ctx.is_global && !ctx.is_in_active_game() {
                     TABLET_AUDIO_OFFLOAD.store(false, Ordering::SeqCst);
+                }
+                if was_connected && ctx.is_global && ctx.is_in_active_game() {
+                    push_toast("与服务端断开连接，正在重连...", ToastKind::Warn);
                 }
                 ctx.set_connected(None);
                 ctx.reset_client_barrier(true);
@@ -4710,7 +5054,19 @@ fn sanitize_rel_path(rel: &str) -> Option<PathBuf> {
 
 fn sanitize_host_config(mut config: Config) -> Config {
     let audio_prefs = get_host_audio_prefs();
-    config.res_pack_path = None;
+    let client_builtin = match config.res_pack_path.as_deref() {
+        Some(crate::core::BUILTIN_RESPACK_A) => Some(crate::core::BUILTIN_RESPACK_A),
+        Some(crate::core::BUILTIN_RESPACK_B) => Some(crate::core::BUILTIN_RESPACK_B),
+        _ => None,
+    };
+    config.res_pack_path = Some(
+        match host_respack_mode() {
+            1 => crate::core::BUILTIN_RESPACK_A,
+            2 => crate::core::BUILTIN_RESPACK_B,
+            _ => client_builtin.unwrap_or(crate::core::BUILTIN_RESPACK_A),
+        }
+        .to_owned(),
+    );
     config.interactive = false;
     config.double_click_to_pause = false;
     config.use_keyboard = false;
@@ -4731,6 +5087,7 @@ fn is_private_lan_ipv4(v4: std::net::Ipv4Addr) -> bool {
         || (o[0] == 172 && (16..=31).contains(&o[1]))
 }
 
+#[allow(dead_code)]
 fn is_ignored_adapter(name: &str, desc: &str) -> bool {
     let lower = format!("{} {}", name.to_lowercase(), desc.to_lowercase());
     const BLOCKED: &[&str] = &[
@@ -4803,6 +5160,36 @@ fn collect_pc_probe_plan() -> PcProbePlan {
                         subnet_scan_bases.push(base);
                     }
                 }
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        for (_name, v4, mask_v4) in unix_enumerate_lan_ipv4() {
+            let mask_u32 = u32::from(mask_v4);
+            let mask = if mask_u32 == 0 || mask_u32 == u32::MAX {
+                0xFFFF_FF00u32
+            } else {
+                mask_u32
+            };
+            let ip_u32 = u32::from(v4);
+            let bcast = std::net::Ipv4Addr::from(ip_u32 | !mask);
+            let gw_guess = std::net::Ipv4Addr::from((ip_u32 & mask) | 1);
+            let targets = vec![
+                SocketAddr::new(IpAddr::V4(bcast), TABLET_UDP_PORT),
+                SocketAddr::from(([255, 255, 255, 255], TABLET_UDP_PORT)),
+                SocketAddr::new(IpAddr::V4(gw_guess), TABLET_UDP_PORT),
+            ];
+            let tcp_gw = SocketAddr::new(IpAddr::V4(gw_guess), TABLET_TCP_PORT);
+            if !direct_tcp.contains(&tcp_gw) {
+                direct_tcp.push(tcp_gw);
+            }
+            nic_udp.push((v4, targets));
+
+            let oct = v4.octets();
+            let base = ([oct[0], oct[1], oct[2]], oct[3]);
+            if !subnet_scan_bases.iter().any(|(b, _)| *b == base.0) {
+                subnet_scan_bases.push(base);
             }
         }
     }
@@ -4974,10 +5361,24 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
         player_name,
         slot_hint,
         tournament_mode,
+        auth,
     }) = serde_json::from_slice::<ClientMsg>(&payload)
     else {
         return;
     };
+
+    if let Err(err) = crate::auth::verify_proof(crate::auth::AuthRole::Client, auth.as_ref()) {
+        let _ = write_json(
+            &mut stream,
+            &HostMsg::AuthRejected {
+                reason: err.to_string(),
+            },
+        );
+        let _ = stream.flush();
+        thread::sleep(Duration::from_millis(35));
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
+    }
 
     // Strict mode isolation: Normal Host rejects Tournament Client; Tournament Host rejects Normal Client!
     let client_tm = tournament_mode || device == "Tournament Tablet";
@@ -5041,21 +5442,6 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
     ) else {
         return;
     };
-    if write_json(
-        &mut stream,
-        &HostMsg::HelloAck {
-            protocol_version: MIRROR_PROTOCOL_VERSION,
-            assigned_slot,
-            hub_mode,
-        },
-    )
-    .is_err()
-    {
-        let _ = hub_unregister_client(&session_id, conn_seq, false);
-        return;
-    }
-    let _ = stream.flush();
-
     let mut active_chart: Option<(PathBuf, String, ChartInfo, Config)> = None;
     let mut resumed_normal_grace = false;
     if !host_tm {
@@ -5069,6 +5455,29 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
             }
         }
     }
+
+    if write_json(
+        &mut stream,
+        &HostMsg::HelloAck {
+            protocol_version: MIRROR_PROTOCOL_VERSION,
+            assigned_slot,
+            hub_mode,
+            resumed_active_chart: resumed_normal_grace,
+        },
+    )
+    .is_err()
+    {
+        if resumed_normal_grace {
+            if let Ok(mut ns) = normal_active_session().lock() {
+                if ns.conn_seq == conn_seq && ns.active_chart.is_some() {
+                    ns.disconnect_epoch = NEXT_NORMAL_GRACE_EPOCH.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+        let _ = hub_unregister_client(&session_id, conn_seq, false);
+        return;
+    }
+    let _ = stream.flush();
 
     HOST_HAS_CLIENT.store(true, Ordering::SeqCst);
     set_peer_screen_size(screen_w, screen_h);
@@ -5371,6 +5780,14 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                             }
                         }
                     }
+                    if host_tournament_mode() {
+                        emit_studio_bus_event(StudioBusEvent::TournamentFrame {
+                            slot: assigned_slot,
+                            res_time,
+                            touches: touches.clone(),
+                            judgements: judgements.clone(),
+                        });
+                    }
                 }
                 if let Some(acked_count) = send_judge_ack {
                     if write_json(&mut stream, &HostMsg::JudgementAck { acked_count }).is_err() {
@@ -5380,7 +5797,28 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                     last_tx = Instant::now();
                 }
                 if !host_tournament_mode() && assigned_slot == get_active_hub_slot() {
+                    if let GameSyncEvent::Frame {
+                        state_phase,
+                        tm_now,
+                        res_time,
+                        paused,
+                        ref judgements,
+                        ..
+                    } = ev
+                    {
+                        if let Ok(mut ns) = normal_active_session().lock() {
+                            ns.latest_frame = Some((state_phase, tm_now, res_time, paused));
+                            for j in judgements {
+                                if ns.seen_judgements.insert(j.dedup_key())
+                                    && ns.judgement_history.len() < 65536
+                                {
+                                    ns.judgement_history.push(j.clone());
+                                }
+                            }
+                        }
+                    }
                     recorded_frames.push(payload.clone());
+                    emit_studio_bus_event(StudioBusEvent::NormalGameEvent(ev.clone()));
                     let shared = RECEIVER_SHARED.get_or_init(|| Mutex::new(ReceiverShared::default()));
                     if let Ok(mut g) = shared.lock() {
                         crate::weblive::push_sync_event(ev.clone());
@@ -5422,8 +5860,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                     let mut had_active = false;
                     if let Ok(mut ns) = normal_active_session().lock() {
                         if ns.active_chart.is_some() {
-                            ns.active_chart = None;
-                            ns.disconnect_epoch = 0;
+                            ns.clear_active_playback();
                             had_active = true;
                         }
                     }
@@ -5436,6 +5873,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                             crate::weblive::push_sync_event(GameSyncEvent::ChartEnd);
                             g.game_events.push_back(GameSyncEvent::ChartEnd);
                         }
+                        emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd));
                     }
                 }
                 hub_update_client(&session_id, |s| {
@@ -5478,7 +5916,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                     id,
                 }));
                 crate::track_window::set_preview_cover(None);
-                let album = format!("Phira Live · {level}");
+                let album = format!("PhiLive · {level}");
                 if let Ok(mut g) = PEER_PREVIEW_META.get_or_init(|| Mutex::new(None)).lock() {
                     *g = Some((name.clone(), composer.clone(), album.clone()));
                 }
@@ -5630,6 +6068,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
             ClientMsg::EndingAction { action } => {
                 if assigned_slot == get_active_hub_slot() {
                     ENDING_ACTION.store(action, Ordering::SeqCst);
+                    emit_studio_bus_event(StudioBusEvent::EndingAction(action));
                 }
             }
             ClientMsg::PrepareChart {
@@ -5674,6 +6113,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                                 ns.client_id = session_id.clone();
                                 ns.conn_seq = conn_seq;
                                 ns.disconnect_epoch = 0;
+                                ns.reset_playback_progress();
                             }
                         }
                         recorded_frames.clear();
@@ -5683,8 +6123,13 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                         {
                             g.game_events.clear();
                             g.transfer_progress = None;
-                            g.pending_launch = Some((chart_dir, info, host_cfg));
+                            g.pending_launch = Some((chart_dir, info.clone(), host_cfg.clone()));
                         }
+                        emit_studio_bus_event(StudioBusEvent::LaunchChart {
+                            chart_hash,
+                            info,
+                            config: host_cfg,
+                        });
                     }
                 } else {
                     let _ = std::fs::remove_dir_all(&chart_dir);
@@ -5769,6 +6214,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                                 ns.client_id = session_id.clone();
                                 ns.conn_seq = conn_seq;
                                 ns.disconnect_epoch = 0;
+                                ns.reset_playback_progress();
                             }
                         }
                         recorded_frames.clear();
@@ -5778,8 +6224,13 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                         {
                             g.game_events.clear();
                             g.transfer_progress = None;
-                            g.pending_launch = Some((chart_dir, info, host_cfg));
+                            g.pending_launch = Some((chart_dir, info.clone(), host_cfg.clone()));
                         }
+                        emit_studio_bus_event(StudioBusEvent::LaunchChart {
+                            chart_hash,
+                            info,
+                            config: host_cfg,
+                        });
                     } else {
                         let _ = std::fs::remove_dir_all(&chart_dir);
                         break;
@@ -5791,6 +6242,11 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                     g.timelines.entry(assigned_slot).or_default().seen_judgements.clear();
                 }
                 if assigned_slot == get_active_hub_slot() {
+                    if !host_tournament_mode() {
+                        if let Ok(mut ns) = normal_active_session().lock() {
+                            ns.reset_playback_progress();
+                        }
+                    }
                     recorded_frames.clear();
                     if let Ok(mut g) = RECEIVER_SHARED
                         .get_or_init(|| Mutex::new(ReceiverShared::default()))
@@ -5799,6 +6255,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                         crate::weblive::push_sync_event(GameSyncEvent::Reset);
                         g.game_events.push_back(GameSyncEvent::Reset);
                     }
+                    emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::Reset));
                 }
             }
             ClientMsg::ChartEnd => {
@@ -5807,8 +6264,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                 });
                 if !host_tournament_mode() && assigned_slot == get_active_hub_slot() {
                     if let Ok(mut ns) = normal_active_session().lock() {
-                        ns.active_chart = None;
-                        ns.disconnect_epoch = 0;
+                        ns.clear_active_playback();
                     }
                     if let Ok(mut g) = hub_registry().lock() {
                         g.timelines.entry(assigned_slot).or_default().seen_judgements.clear();
@@ -5822,6 +6278,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                         crate::weblive::push_sync_event(GameSyncEvent::ChartEnd);
                         g.game_events.push_back(GameSyncEvent::ChartEnd);
                     }
+                    emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd));
                 }
             }
         }
@@ -5877,11 +6334,11 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
     }
 
     // Normal Mode mid-song temporary disconnect protection (15s grace window by default)
-    let grace_epoch_opt = if let Ok(mut ns) = normal_active_session().lock() {
+    let grace_info_opt = if let Ok(mut ns) = normal_active_session().lock() {
         if ns.conn_seq == conn_seq && ns.active_chart.is_some() {
             let ep = NEXT_NORMAL_GRACE_EPOCH.fetch_add(1, Ordering::SeqCst);
             ns.disconnect_epoch = ep;
-            Some(ep)
+            Some((ep, ns.latest_frame))
         } else {
             None
         }
@@ -5889,11 +6346,31 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
         None
     };
 
-    if let Some(grace_epoch) = grace_epoch_opt {
+    if let Some((grace_epoch, last_frame)) = grace_info_opt {
         let grace_ms = NORMAL_DISCONNECT_GRACE_MS.load(Ordering::Relaxed);
-        push_toast(format!("连接中断，等待重连: {peer_ip}"), ToastKind::Warn);
+        // Immediately pause local PLH / WebLive and remote PLR / PLD during the grace window
+        // so playback & audio do not drift forward while waiting for PLC to reconnect.
+        if let Some((state_phase, tm_now, res_time, _)) = last_frame {
+            let pause_ev = GameSyncEvent::Frame {
+                state_phase,
+                tm_now,
+                res_time,
+                paused: true,
+                touches: Vec::new(),
+                judgements: Vec::new(),
+            };
+            if let Ok(mut g) = RECEIVER_SHARED
+                .get_or_init(|| Mutex::new(ReceiverShared::default()))
+                .lock()
+            {
+                crate::weblive::push_sync_event(pause_ev.clone());
+                g.game_events.push_back(pause_ev.clone());
+            }
+            emit_studio_bus_event(StudioBusEvent::NormalGameEvent(pause_ev));
+        }
+        push_toast(format!("连接中断，已暂停等待重连: {peer_ip}"), ToastKind::Warn);
         thread::Builder::new()
-            .name("phira-mirror-grace-watchdog".to_string())
+            .name("philive-mirror-grace-watchdog".to_string())
             .spawn(move || {
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_millis(grace_ms) {
@@ -5911,8 +6388,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                 }
                 let expired = if let Ok(mut ns) = normal_active_session().lock() {
                     if ns.disconnect_epoch == grace_epoch && ns.active_chart.is_some() {
-                        ns.active_chart = None;
-                        ns.disconnect_epoch = 0;
+                        ns.clear_active_playback();
                         true
                     } else {
                         false
@@ -5937,6 +6413,7 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
                         crate::weblive::push_sync_event(GameSyncEvent::ChartEnd);
                         g.game_events.push_back(GameSyncEvent::ChartEnd);
                     }
+                    emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd));
                     push_toast("重连超时，已停止播放", ToastKind::Warn);
                 }
             })
@@ -5959,16 +6436,17 @@ fn handle_client_connection(mut stream: TcpStream, peer_addr: SocketAddr) {
             g.game_events.push_back(GameSyncEvent::ChartEnd);
         }
     }
+    emit_studio_bus_event(StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd));
     push_toast(format!("设备已断开: {peer_ip}"), ToastKind::Warn);
 }
 
 fn init_receiver() -> &'static Mutex<ReceiverShared> {
     RECEIVER_SHARED.get_or_init(|| {
         thread::Builder::new()
-            .name("phira-mirror-udp-discover".to_string())
+            .name("philive-mirror-udp-discover".to_string())
             .spawn(move || {
                 let Ok(sock) = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)) else {
-                    tracing::warn!("PhiraMirror: failed to bind UDP {DISCOVERY_PORT}");
+                    tracing::warn!("PhiLiveMirror: failed to bind UDP {DISCOVERY_PORT}");
                     return;
                 };
                 let reply_normal = format!("{REPLY_PREFIX}{TCP_PORT}");
@@ -5989,10 +6467,10 @@ fn init_receiver() -> &'static Mutex<ReceiverShared> {
             .ok();
 
         thread::Builder::new()
-            .name("phira-mirror-tcp-host".to_string())
+            .name("philive-mirror-tcp-host".to_string())
             .spawn(move || {
                 let Ok(listener) = TcpListener::bind(("0.0.0.0", TCP_PORT)) else {
-                    tracing::warn!("PhiraMirror: failed to bind TCP {TCP_PORT}");
+                    tracing::warn!("PhiLiveMirror: failed to bind TCP {TCP_PORT}");
                     return;
                 };
                 for incoming in listener.incoming().flatten() {
@@ -6004,7 +6482,7 @@ fn init_receiver() -> &'static Mutex<ReceiverShared> {
             .ok();
 
         thread::Builder::new()
-            .name("phira-mirror-pc-outbound".to_string())
+            .name("philive-mirror-pc-outbound".to_string())
             .spawn(move || {
                 let mut buf = [0u8; 256];
                 let mut last_subnet_scan = Instant::now() - Duration::from_secs(10);
@@ -6214,7 +6692,11 @@ pub fn drain_game_events() -> Vec<GameSyncEvent> {
         None => return Vec::new(),
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let shared = init_receiver();
+    let shared = if is_remote_studio_subscriber() {
+        RECEIVER_SHARED.get_or_init(|| Mutex::new(ReceiverShared::default()))
+    } else {
+        init_receiver()
+    };
     if let Ok(mut g) = shared.lock() {
         g.game_events.drain(..).collect()
     } else {
@@ -6230,6 +6712,100 @@ pub fn has_pending_launch() -> bool {
         .get()
         .and_then(|s| s.lock().ok().map(|g| g.pending_launch.is_some()))
         .unwrap_or(false)
+}
+
+/// Returns true if the receiver queue already contains a mid-song frame (`state_phase >= 2` or `tm_now > 0.5`),
+/// allowing `GameScene` to bypass the `State::Starting` sync-start barrier and jump straight into playback.
+pub fn has_mid_song_frame_pending() -> bool {
+    if !receiver_enabled() {
+        return false;
+    }
+    RECEIVER_SHARED
+        .get()
+        .and_then(|s| {
+            s.lock().ok().map(|g| {
+                g.game_events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        GameSyncEvent::Frame {
+                            state_phase,
+                            tm_now,
+                            ..
+                        } if *state_phase >= 2 || *tm_now > 0.5
+                    )
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Exports deduplicated normal-mode judgement history and latest frame for mid-song `PLR` / `PLD` catch-up.
+pub fn export_normal_mid_song_catchup() -> Option<(Vec<MirrorJudgeEvent>, Option<(u8, f64, f64, bool)>)> {
+    if host_tournament_mode() {
+        return None;
+    }
+    let ns = normal_active_session().lock().ok()?;
+    if ns.active_chart.is_none() {
+        return None;
+    }
+    let latest = ns.latest_frame.map(|(phase, tm, res, paused)| {
+        // If PLC is currently inside the disconnect grace window, keep catch-up paused until PLC resumes.
+        (phase, tm, res, paused || ns.disconnect_epoch != 0)
+    });
+    Some((ns.judgement_history.clone(), latest))
+}
+
+/// Returns the configured normal-mode mid-song disconnect grace window in milliseconds.
+pub fn normal_disconnect_grace_ms() -> u64 {
+    NORMAL_DISCONNECT_GRACE_MS.load(Ordering::Relaxed)
+}
+
+/// Immediately pauses a remote subscriber (`PLR` / `PLD`) when its `StudioBus` link to `PLS` drops mid-song.
+pub fn pause_receiver_for_studio_disconnect() -> bool {
+    let in_game = IN_GAME_SCENE.load(Ordering::Relaxed);
+    if !in_game {
+        return false;
+    }
+    let last_frame = LAST_REMOTE_FRAME
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| *g));
+    if let Some((state_phase, tm_now, res_time)) = last_frame {
+        let pause_ev = GameSyncEvent::Frame {
+            state_phase,
+            tm_now,
+            res_time,
+            paused: true,
+            touches: Vec::new(),
+            judgements: Vec::new(),
+        };
+        if let Ok(mut g) = RECEIVER_SHARED
+            .get_or_init(|| Mutex::new(ReceiverShared::default()))
+            .lock()
+        {
+            g.game_events.push_back(pause_ev);
+        }
+    }
+    true
+}
+
+/// Stops local playback on a remote subscriber (`PLR` / `PLD`) when `PLS` fails to reconnect within the grace window.
+pub fn abort_receiver_for_studio_disconnect() {
+    if let Ok(mut h) = ACTIVE_REMOTE_CHART_HASH.get_or_init(|| Mutex::new(None)).lock() {
+        *h = None;
+    }
+    if let Ok(mut f) = LAST_REMOTE_FRAME.get_or_init(|| Mutex::new(None)).lock() {
+        *f = None;
+    }
+    crate::track_window::clear_active_chart();
+    crate::smtc::stop();
+    if let Ok(mut g) = RECEIVER_SHARED
+        .get_or_init(|| Mutex::new(ReceiverShared::default()))
+        .lock()
+    {
+        g.pending_launch = None;
+        g.transfer_progress = None;
+        g.game_events.push_back(GameSyncEvent::ChartEnd);
+    }
 }
 
 pub fn take_chart_end_signal() -> bool {
@@ -6329,6 +6905,7 @@ pub struct MirrorHostScene {
     btn_tournament_start: RectButton,
     btn_device_slots: [RectButton; 6],
     valid_ips: Vec<(String, String)>,
+    #[allow(dead_code)]
     tournament_picking: std::sync::Arc<AtomicBool>,
     btn_panel_tap_win: RectButton,
     btn_panel_main_stream: RectButton,
@@ -6350,6 +6927,11 @@ pub struct MirrorHostScene {
 }
 
 fn try_create_waiting_bgm(vol: f32) -> Option<(sasa::AudioManager, sasa::Music)> {
+    let eff_vol = if studio_node_role() == StudioNodeRole::Dashboard && !pld_monitor_audio_enabled() {
+        0.0
+    } else {
+        vol
+    };
     let bytes = crate::embedded_assets::read_asset("bgm.ogg")
         .or_else(|| crate::embedded_assets::read_asset("ending.ogg"))?;
     let clip = sasa::AudioClip::new(bytes).ok()?;
@@ -6358,7 +6940,7 @@ fn try_create_waiting_bgm(vol: f32) -> Option<(sasa::AudioManager, sasa::Music)>
         .create_music(
             clip,
             sasa::MusicParams {
-                amplifier: vol * 0.75,
+                amplifier: eff_vol * 0.75,
                 loop_mix_time: 0.0,
                 ..Default::default()
             },
@@ -6370,13 +6952,22 @@ fn try_create_waiting_bgm(vol: f32) -> Option<(sasa::AudioManager, sasa::Music)>
 
 impl MirrorHostScene {
     pub fn new() -> Self {
-        init_receiver();
+        let role = studio_node_role();
+        if is_remote_studio_subscriber() {
+            let _ = RECEIVER_SHARED.get_or_init(|| Mutex::new(ReceiverShared::default()));
+        } else {
+            init_receiver();
+        }
         crate::track_window::start_offscreen_worker();
         crate::meta_window::start_offscreen_worker();
         let lan_ip = local_lan_ip();
-        crate::weblive::set_lan_ip(lan_ip.clone());
-        crate::weblive::start_server();
-        crate::smtc::set_placeholder("正在等待连接".to_string());
+        if !is_remote_studio_subscriber() {
+            crate::weblive::set_lan_ip(lan_ip.clone());
+            crate::weblive::start_server();
+        }
+        if role != StudioNodeRole::Dashboard {
+            crate::smtc::set_placeholder("正在等待连接".to_string());
+        }
         let bg_tex = crate::embedded_assets::read_asset("background.jpg")
             .and_then(|bytes| image::load_from_memory(&bytes).ok())
             .map(|img| {
@@ -6436,7 +7027,12 @@ impl MirrorHostScene {
 
     fn sync_waiting_bgm(&mut self) {
         let prefs = get_host_audio_prefs();
-        if self.bgm_device_key != prefs.output_device || (self.bgm_vol - prefs.music_volume).abs() > 0.01 {
+        let eff_vol = if studio_node_role() == StudioNodeRole::Dashboard && !pld_monitor_audio_enabled() {
+            0.0
+        } else {
+            prefs.music_volume
+        };
+        if self.bgm_device_key != prefs.output_device || (self.bgm_vol - eff_vol).abs() > 0.01 {
             self.bgm = None;
             self.bgm_audio = None;
             if let Some((a, m)) = try_create_waiting_bgm(prefs.music_volume) {
@@ -6444,7 +7040,7 @@ impl MirrorHostScene {
                 self.bgm = Some(m);
             }
             self.bgm_device_key = prefs.output_device;
-            self.bgm_vol = prefs.music_volume;
+            self.bgm_vol = eff_vol;
         }
     }
 
@@ -6570,7 +7166,7 @@ impl Scene for MirrorHostScene {
                     thread::spawn(move || {
                         let picked = rfd::FileDialog::new()
                             .set_title("选择赛事谱面 (.pez / .zip)")
-                            .add_filter("Phira Chart", &["pez", "zip"])
+                            .add_filter("PhiLive Chart", &["pez", "zip"])
                             .pick_file();
                         picking.store(false, Ordering::SeqCst);
                         if let Some(path) = picked {
@@ -6622,6 +7218,17 @@ impl Scene for MirrorHostScene {
 
     fn update(&mut self, _tm: &mut TimeManager) -> Result<()> {
         self.sync_waiting_bgm();
+        #[cfg(feature = "server")]
+        if let Some(cfg) = take_start_offline_render_request() {
+            self.show_panel = false;
+            if let Some(bgm) = self.bgm.as_mut() {
+                let _ = bgm.pause();
+            }
+            self.next_scene = Some(NextScene::Overlay(Box::new(
+                crate::rephi::OfflineRenderScene::new(cfg),
+            )));
+            return Ok(());
+        }
         if take_open_offline_render_request() {
             self.show_panel = false;
             if let Some(bgm) = self.bgm.as_mut() {
@@ -6670,12 +7277,17 @@ impl Scene for MirrorHostScene {
             }
         }
         if self.load_task.is_none() {
-            let launch = init_receiver()
+            let launch = RECEIVER_SHARED
+                .get_or_init(|| Mutex::new(ReceiverShared::default()))
                 .lock()
                 .ok()
                 .and_then(|mut g| g.pending_launch.take());
             if let Some((chart_dir, info, mut config)) = launch {
                 config.disable_effect = !host_shader_enabled();
+                if studio_node_role() == StudioNodeRole::Dashboard && !pld_monitor_audio_enabled() {
+                    config.volume_music = 0.0;
+                    config.volume_sfx = 0.0;
+                }
                 self.last_chart_name = Some(info.name.clone());
                 let cover_path = chart_dir.join(&info.illustration);
                 let cover_opt = cover_path.exists().then_some(cover_path);
@@ -6687,15 +7299,19 @@ impl Scene for MirrorHostScene {
                     })
                     .unwrap_or(180.0);
                 crate::track_window::set_chart_cover(cover_opt.clone());
-                crate::weblive::set_cover(cover_opt.clone());
-                crate::weblive::set_active_chart_bundle(chart_dir.clone(), info.clone(), config.clone());
-                crate::smtc::set_paused_track(
-                    info.name.clone(),
-                    info.composer.clone(),
-                    info.level.clone(),
-                    cover_opt,
-                    probed_len,
-                );
+                if !is_remote_studio_subscriber() {
+                    crate::weblive::set_cover(cover_opt.clone());
+                    crate::weblive::set_active_chart_bundle(chart_dir.clone(), info.clone(), config.clone());
+                }
+                if studio_node_role() != StudioNodeRole::Dashboard {
+                    crate::smtc::set_paused_track(
+                        info.name.clone(),
+                        info.composer.clone(),
+                        info.level.clone(),
+                        cover_opt,
+                        probed_len,
+                    );
+                }
                 match fs::fs_from_file(&chart_dir) {
                     Ok(fs) => {
                         self.load_task = Some(Box::pin(LoadingScene::new(
@@ -6739,8 +7355,8 @@ impl Scene for MirrorHostScene {
     fn render(&mut self, tm: &mut TimeManager, ui: &mut Ui) -> Result<()> {
         let art_ver = crate::companion_ui::shared_artwork_version();
         if self.shared_canvas_ver != art_ver || self.shared_canvas_tex.is_none() {
-            // Sample PL's exact bottom-right slice [768..3072, 400..2160] from the unified 3072x2160 blurred canvas
-            // so PLM (left), PLT (top), and PL (right) share one continuous seamless background in non-gameplay!
+            // Sample PLG's exact bottom-right slice [768..3072, 400..2160] from the unified 3072x2160 blurred canvas
+            // so PLM (left), PLT (top), and PLG (right) share one continuous seamless background in non-gameplay!
             let (ver, rgba) = crate::companion_ui::sample_shared_canvas_rgba(
                 288,
                 220,
@@ -6762,13 +7378,14 @@ impl Scene for MirrorHostScene {
         let sr = ui.screen_rect();
         if let Some(tex) = self.shared_canvas_tex.or(self.preview_bg_tex).or(self.bg_tex) {
             ui.fill_rect(sr, (tex, sr, crate::ext::ScaleType::Fit, WHITE));
-            // Light veil on PL so PL stays bright & clear while PLT/PLM's original alpha=146 frosted veil distinguishes them
+            // Light veil on PLG so PLG stays bright & clear while PLT/PLM's original alpha=146 frosted veil distinguishes them
             ui.fill_rect(sr, Color::from_rgba(8, 12, 20, 36));
         } else {
             ui.fill_rect(sr, Color::from_rgba(16, 18, 24, 255));
         }
 
-        let transfer = init_receiver()
+        let transfer = RECEIVER_SHARED
+            .get_or_init(|| Mutex::new(ReceiverShared::default()))
             .lock()
             .ok()
             .and_then(|g| g.transfer_progress.clone());
@@ -6789,7 +7406,7 @@ impl Scene for MirrorHostScene {
                 .size(0.64)
                 .color(Color::from_rgba(88, 214, 255, 255))
                 .draw_using(&crate::core::BOLD_FONT);
-            ui.text("Phira Live")
+            ui.text("PhiLive")
                 .pos(-0.87, top_y)
                 .anchor(0.0, 0.5)
                 .no_baseline()
@@ -7009,7 +7626,7 @@ impl Scene for MirrorHostScene {
                         .color(Color::from_rgba(88, 214, 255, 255))
                         .draw_using(&crate::core::BOLD_FONT);
                     let hdr_r = ui
-                        .text("Phira Live")
+                        .text("PhiLive")
                         .pos(-0.87, top_y)
                         .anchor(0.0, 0.5)
                         .no_baseline()
@@ -7308,7 +7925,7 @@ impl Scene for MirrorHostScene {
                     }
                 } else {
                     let tr = ui
-                        .text("Phira Live")
+                        .text("PhiLive")
                         .pos(0.025, -0.06)
                         .anchor(0.5, 0.5)
                         .no_baseline()
@@ -7402,7 +8019,7 @@ impl Scene for MirrorHostScene {
             // Clean minimalist idle display (Normal Mode, no song selected)
             let title_y = -0.06;
             let tr = ui
-                .text("Phira Live")
+                .text("PhiLive")
                 .pos(0.025, title_y)
                 .anchor(0.5, 0.5)
                 .no_baseline()
@@ -7734,6 +8351,480 @@ impl Scene for MirrorHostScene {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StudioStateSnapshot {
+    pub tournament_mode: bool,
+    pub judge_mode: u8,
+    pub round_playing: bool,
+    pub in_settlement: bool,
+    pub paused: bool,
+    pub paused_elapsed_ms: i64,
+    pub delay_ms: u64,
+    /// `None` if not started; `Some(delta_ms)` where `target_local_ms = mono_ms() + delta_ms`
+    /// (`delta_ms` negative means already started `-delta_ms` ago)
+    pub sync_start_delta_ms: Option<i64>,
+    pub paused_acc_ms: u64,
+    pub active_slot: u8,
+    pub hub_clients: Vec<ClientSessionInfo>,
+    pub tournament_chart_name: Option<String>,
+    pub tournament_briefing: Option<TournamentChartBriefing>,
+    pub match_summary: crate::tournament::MatchSeriesSummary,
+    pub pool: Vec<crate::tournament::TournamentPoolEntry>,
+    pub connected_peer: Option<String>,
+    pub peer_status: Option<String>,
+    pub peer_status_tag: Option<String>,
+    pub peer_chart_preview: Option<PeerChartPreview>,
+    pub peer_screen_size: (u32, u32),
+    pub transfer_progress: Option<(String, u64, u64)>,
+    pub audio_offload: bool,
+    pub shader_enabled: bool,
+    #[serde(default)]
+    pub host_respack_mode: u8,
+    pub lan_ip: String,
+    pub valid_ips: Vec<(String, String)>,
+    pub meta_feed: crate::meta_window::MetaFeedSnapshot,
+    #[cfg(feature = "server")]
+    #[serde(default)]
+    pub bili_open: Option<crate::bili_open::BiliOpenStatusSnapshot>,
+    pub preview_cover_ver: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum StudioBusEvent {
+    LaunchChart {
+        chart_hash: String,
+        info: ChartInfo,
+        config: Config,
+    },
+    NormalGameEvent(GameSyncEvent),
+    TournamentFrame {
+        slot: u8,
+        res_time: f64,
+        touches: Vec<(f32, f32)>,
+        judgements: Vec<MirrorJudgeEvent>,
+    },
+    EndingAction(u8),
+    PreviewCoverBytes {
+        ver: u64,
+        bytes: Option<Vec<u8>>,
+    },
+    DirectorToast {
+        msg: String,
+        kind: ToastKind,
+    },
+}
+
+static STUDIO_BUS_HOOK: OnceCell<Mutex<Option<Box<dyn Fn(StudioBusEvent) + Send + Sync>>>> =
+    OnceCell::new();
+static REMOTE_STUDIO_LAN_IP: OnceCell<Mutex<Option<String>>> = OnceCell::new();
+static REMOTE_STUDIO_VALID_IPS: OnceCell<Mutex<Option<Vec<(String, String)>>>> = OnceCell::new();
+static REMOTE_TOURNAMENT_CHART_NAME: OnceCell<Mutex<Option<String>>> = OnceCell::new();
+static LAST_PREVIEW_COVER_BYTES: OnceCell<Mutex<(u64, Option<Vec<u8>>)>> = OnceCell::new();
+static ACTIVE_STUDIO_LAUNCH: OnceCell<Mutex<Option<(String, ChartInfo, Config)>>> = OnceCell::new();
+static ACTIVE_REMOTE_CHART_HASH: OnceCell<Mutex<Option<String>>> = OnceCell::new();
+static LAST_REMOTE_FRAME: OnceCell<Mutex<Option<(u8, f64, f64)>>> = OnceCell::new();
+
+pub fn register_studio_bus_hook(hook: impl Fn(StudioBusEvent) + Send + Sync + 'static) {
+    let cell = STUDIO_BUS_HOOK.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = cell.lock() {
+        *g = Some(Box::new(hook));
+    }
+}
+
+pub(crate) fn dispatch_studio_bus_event_unfiltered(ev: StudioBusEvent) {
+    match &ev {
+        StudioBusEvent::LaunchChart {
+            chart_hash,
+            info,
+            config,
+        } => {
+            if let Ok(mut g) = ACTIVE_STUDIO_LAUNCH.get_or_init(|| Mutex::new(None)).lock() {
+                *g = Some((chart_hash.clone(), info.clone(), config.clone()));
+            }
+        }
+        StudioBusEvent::NormalGameEvent(GameSyncEvent::ChartEnd) => {
+            if let Ok(mut g) = ACTIVE_STUDIO_LAUNCH.get_or_init(|| Mutex::new(None)).lock() {
+                *g = None;
+            }
+        }
+        StudioBusEvent::PreviewCoverBytes { ver, bytes } => {
+            if let Ok(mut g) = LAST_PREVIEW_COVER_BYTES
+                .get_or_init(|| Mutex::new((0, None)))
+                .lock()
+            {
+                *g = (*ver, bytes.clone());
+            }
+        }
+        _ => {}
+    }
+    if let Some(cell) = STUDIO_BUS_HOOK.get() {
+        if let Ok(g) = cell.lock() {
+            if let Some(ref f) = *g {
+                f(ev);
+            }
+        }
+    }
+}
+
+pub(crate) fn emit_studio_bus_event(ev: StudioBusEvent) {
+    if is_remote_studio_subscriber() {
+        return;
+    }
+    dispatch_studio_bus_event_unfiltered(ev);
+}
+
+pub fn current_studio_active_launch() -> Option<(String, ChartInfo, Config)> {
+    ACTIVE_STUDIO_LAUNCH
+        .get()
+        .and_then(|c| c.lock().ok().and_then(|g| g.clone()))
+}
+
+pub fn current_preview_cover_bytes() -> (u64, Option<Vec<u8>>) {
+    LAST_PREVIEW_COVER_BYTES
+        .get()
+        .and_then(|c| c.lock().ok().map(|g| g.clone()))
+        .unwrap_or((0, None))
+}
+
+pub fn mirror_chart_cache_dir_for_hash(chart_hash: &str) -> Option<PathBuf> {
+    if chart_hash.is_empty()
+        || chart_hash.len() > 128
+        || !chart_hash
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let dir = mirror_cache_root().join(chart_hash);
+    if dir.join(".complete").exists() || dir.join("info.yml").exists() {
+        return Some(dir);
+    }
+    if let Some(entry) = crate::tournament::get_pool_entry(chart_hash) {
+        if entry.chart_dir.exists() {
+            return Some(entry.chart_dir);
+        }
+    }
+    None
+}
+
+pub fn local_subscriber_chart_cache_root() -> PathBuf {
+    mirror_cache_root()
+}
+
+pub fn import_chart_zip_bytes_for_tournament(bytes: &[u8], to_pool: bool) -> Result<String> {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let chart_hash = hex::encode(&hasher.finalize()[..12]);
+    let tmp = mirror_cache_root().join(format!("upload_{chart_hash}.pez"));
+    std::fs::write(&tmp, bytes)?;
+    let res = if to_pool {
+        let n = host_tournament_import_pool_zips(vec![tmp.clone()])?;
+        Ok(format!("{n}"))
+    } else {
+        host_tournament_select_chart_from_zip(tmp.clone())
+    };
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
+
+pub fn export_studio_state_snapshot() -> StudioStateSnapshot {
+    let now = mono_ms();
+    let target = SYNC_START_LOCAL_MS.load(Ordering::Relaxed);
+    let sync_start_delta_ms = if target == 0 {
+        None
+    } else {
+        Some(target as i64 - now as i64)
+    };
+    let transfer_progress = RECEIVER_SHARED
+        .get()
+        .and_then(|s| s.lock().ok().and_then(|g| g.transfer_progress.clone()));
+    StudioStateSnapshot {
+        tournament_mode: host_tournament_mode(),
+        judge_mode: HOST_TOURNAMENT_JUDGE_MODE.load(Ordering::Relaxed),
+        round_playing: TOURNAMENT_ROUND_PLAYING.load(Ordering::Relaxed),
+        in_settlement: TOURNAMENT_IN_SETTLEMENT.load(Ordering::Relaxed),
+        paused: HOST_TOURNAMENT_PAUSED.load(Ordering::Relaxed),
+        paused_elapsed_ms: HOST_TOURNAMENT_PAUSED_ELAPSED_MS.load(Ordering::Relaxed),
+        delay_ms: tournament_uniform_delay_ms(),
+        sync_start_delta_ms,
+        paused_acc_ms: HOST_TOURNAMENT_PAUSED_ACC_MS.load(Ordering::Relaxed),
+        active_slot: get_active_hub_slot(),
+        hub_clients: list_hub_clients(),
+        tournament_chart_name: get_host_tournament_chart_name(),
+        tournament_briefing: get_tournament_chart_briefing(),
+        match_summary: crate::tournament::get_match_summary(),
+        pool: crate::tournament::list_pool(),
+        connected_peer: get_connected_peer(),
+        peer_status: get_peer_status(),
+        peer_status_tag: get_peer_status_tag(),
+        peer_chart_preview: get_peer_chart_preview(),
+        peer_screen_size: get_peer_screen_size(),
+        transfer_progress,
+        audio_offload: host_audio_offload(),
+        shader_enabled: host_shader_enabled(),
+        host_respack_mode: host_respack_mode(),
+        lan_ip: local_lan_ip(),
+        valid_ips: list_valid_lan_ips(),
+        meta_feed: crate::meta_window::export_feed_snapshot(),
+        #[cfg(feature = "server")]
+        bili_open: Some(crate::bili_open::status_snapshot()),
+        preview_cover_ver: PREVIEW_COVER_VER.load(Ordering::Relaxed),
+    }
+}
+
+pub fn apply_remote_studio_snapshot(snap: StudioStateSnapshot) {
+    let prev_tm = HOST_TOURNAMENT_MODE.swap(snap.tournament_mode, Ordering::SeqCst);
+    let prev_playing = TOURNAMENT_ROUND_PLAYING.swap(snap.round_playing, Ordering::SeqCst);
+    if prev_tm != snap.tournament_mode || (!prev_playing && snap.round_playing) {
+        if let Ok(mut g) = hub_registry().lock() {
+            g.timelines.clear();
+        }
+    }
+    HOST_TOURNAMENT_JUDGE_MODE.store(snap.judge_mode, Ordering::SeqCst);
+    TOURNAMENT_IN_SETTLEMENT.store(snap.in_settlement, Ordering::SeqCst);
+    HOST_TOURNAMENT_PAUSED.store(snap.paused, Ordering::SeqCst);
+    HOST_TOURNAMENT_PAUSED_ELAPSED_MS.store(snap.paused_elapsed_ms, Ordering::SeqCst);
+    HOST_TOURNAMENT_DELAY_MS.store(snap.delay_ms.max(50), Ordering::SeqCst);
+    HOST_TOURNAMENT_PAUSED_ACC_MS.store(snap.paused_acc_ms, Ordering::SeqCst);
+    match snap.sync_start_delta_ms {
+        None => SYNC_START_LOCAL_MS.store(0, Ordering::SeqCst),
+        Some(delta) => {
+            let local_target = (mono_ms() as i64 + delta).max(1) as u64;
+            let cur = SYNC_START_LOCAL_MS.load(Ordering::Relaxed);
+            if cur == 0 || (cur as i64 - local_target as i64).abs() > 25 {
+                SYNC_START_LOCAL_MS.store(local_target, Ordering::SeqCst);
+            }
+        }
+    }
+
+    if let Ok(mut g) = hub_registry().lock() {
+        g.active_slot = snap.active_slot;
+        g.max_clients = if snap.tournament_mode { 16 } else { 1 };
+        g.round_committed = snap.in_settlement;
+        let mut next_map = std::collections::HashMap::new();
+        for c in snap.hub_clients {
+            next_map.insert(c.client_id.clone(), c);
+        }
+        g.sessions = next_map;
+    }
+
+    if let Ok(mut g) = REMOTE_TOURNAMENT_CHART_NAME.get_or_init(|| Mutex::new(None)).lock() {
+        *g = snap.tournament_chart_name;
+    }
+    if let Ok(mut g) = TOURNAMENT_CHART_BRIEFING.get_or_init(|| Mutex::new(None)).lock() {
+        if let Some(ref b) = snap.tournament_briefing {
+            HOST_TOURNAMENT_TOTAL_NOTES.store(b.total_notes, Ordering::SeqCst);
+        }
+        *g = snap.tournament_briefing;
+    }
+    crate::tournament::apply_remote_studio_tournament_state(&snap.match_summary, snap.pool);
+
+    if let Ok(mut g) = CONNECTED_PEER.get_or_init(|| Mutex::new(None)).lock() {
+        *g = snap.connected_peer;
+    }
+    set_peer_status(snap.peer_status);
+    set_peer_status_tag(snap.peer_status_tag);
+    set_peer_chart_preview(snap.peer_chart_preview);
+    set_peer_screen_size(snap.peer_screen_size.0, snap.peer_screen_size.1);
+    HOST_AUDIO_OFFLOAD.store(snap.audio_offload, Ordering::SeqCst);
+    HOST_ENABLE_SHADER.store(snap.shader_enabled, Ordering::SeqCst);
+    HOST_RESPACK_MODE.store(snap.host_respack_mode % 3, Ordering::SeqCst);
+
+    if let Ok(mut g) = REMOTE_STUDIO_LAN_IP.get_or_init(|| Mutex::new(None)).lock() {
+        *g = Some(snap.lan_ip);
+    }
+    if let Ok(mut g) = REMOTE_STUDIO_VALID_IPS.get_or_init(|| Mutex::new(None)).lock() {
+        *g = Some(snap.valid_ips);
+    }
+    if let Ok(mut g) = RECEIVER_SHARED
+        .get_or_init(|| Mutex::new(ReceiverShared::default()))
+        .lock()
+    {
+        g.transfer_progress = snap.transfer_progress;
+    }
+    crate::meta_window::apply_feed_snapshot(snap.meta_feed);
+    #[cfg(feature = "server")]
+    if let Some(bili) = snap.bili_open {
+        crate::bili_open::apply_remote_status(bili);
+    }
+}
+
+pub fn apply_remote_studio_event(ev: StudioBusEvent, chart_dir_override: Option<PathBuf>) {
+    match ev {
+        StudioBusEvent::LaunchChart {
+            chart_hash,
+            info,
+            config,
+        } => {
+            let same_live_chart = IN_GAME_SCENE.load(Ordering::Relaxed)
+                && ACTIVE_REMOTE_CHART_HASH
+                    .get()
+                    .and_then(|m| m.lock().ok().map(|g| g.as_deref() == Some(chart_hash.as_str())))
+                    .unwrap_or(false);
+            if same_live_chart {
+                // Brief PLS reconnect during the same active song: keep GameScene running without reloading!
+                return;
+            }
+            if let Ok(mut h) = ACTIVE_REMOTE_CHART_HASH.get_or_init(|| Mutex::new(None)).lock() {
+                *h = Some(chart_hash.clone());
+            }
+            if let Ok(mut f) = LAST_REMOTE_FRAME.get_or_init(|| Mutex::new(None)).lock() {
+                *f = None;
+            }
+            let chart_dir = chart_dir_override.unwrap_or_else(|| mirror_cache_root().join(&chart_hash));
+            let host_cfg = sanitize_host_config(config);
+            if let Ok(mut g) = RECEIVER_SHARED
+                .get_or_init(|| Mutex::new(ReceiverShared::default()))
+                .lock()
+            {
+                g.game_events.clear();
+                g.transfer_progress = None;
+                g.pending_launch = Some((chart_dir, info, host_cfg));
+            }
+        }
+        StudioBusEvent::NormalGameEvent(gev) => {
+            match &gev {
+                GameSyncEvent::ChartEnd => {
+                    if let Ok(mut h) = ACTIVE_REMOTE_CHART_HASH.get_or_init(|| Mutex::new(None)).lock() {
+                        *h = None;
+                    }
+                    if let Ok(mut f) = LAST_REMOTE_FRAME.get_or_init(|| Mutex::new(None)).lock() {
+                        *f = None;
+                    }
+                    crate::track_window::clear_active_chart();
+                }
+                GameSyncEvent::Frame {
+                    state_phase,
+                    tm_now,
+                    res_time,
+                    ..
+                } => {
+                    if let Ok(mut f) = LAST_REMOTE_FRAME.get_or_init(|| Mutex::new(None)).lock() {
+                        *f = Some((*state_phase, *tm_now, *res_time));
+                    }
+                }
+                GameSyncEvent::Reset => {
+                    if let Ok(mut f) = LAST_REMOTE_FRAME.get_or_init(|| Mutex::new(None)).lock() {
+                        *f = None;
+                    }
+                }
+            }
+            if let Ok(mut g) = RECEIVER_SHARED
+                .get_or_init(|| Mutex::new(ReceiverShared::default()))
+                .lock()
+            {
+                g.game_events.push_back(gev);
+                while g.game_events.len() > 4096 {
+                    g.game_events.pop_front();
+                }
+            }
+        }
+        StudioBusEvent::TournamentFrame {
+            slot,
+            res_time,
+            touches,
+            judgements,
+        } => {
+            let total_notes = HOST_TOURNAMENT_TOTAL_NOTES.load(Ordering::Relaxed);
+            let is_challenge = host_tournament_judge_mode() == crate::config::JudgeMode::Challenge;
+            if let Ok(mut g) = hub_registry().lock() {
+                let mut snap_to_push: Option<(f64, SlotDelayedSnapshot)> = None;
+                if let Some(s) = g.sessions.values_mut().find(|s| s.slot == slot) {
+                    for j in &judgements {
+                        if let MirrorJudgeEvent::Judged { kind, .. } = *j {
+                            match kind {
+                                0 => {
+                                    s.perfect += 1;
+                                    s.combo += 1;
+                                    s.max_combo = s.max_combo.max(s.combo);
+                                }
+                                1 => {
+                                    s.good += 1;
+                                    s.combo += 1;
+                                    s.max_combo = s.max_combo.max(s.combo);
+                                }
+                                2 => {
+                                    s.bad += 1;
+                                    s.combo = 0;
+                                }
+                                _ => {
+                                    s.miss += 1;
+                                    s.combo = 0;
+                                }
+                            }
+                        }
+                    }
+                    let judged = s.perfect + s.good + s.bad + s.miss;
+                    if judged > 0 {
+                        let denom = if total_notes > 0 { total_notes } else { judged } as f64;
+                        let acc_rt = (s.perfect as f64 + s.good as f64 * 0.65) / judged as f64;
+                        let acc_full = (s.perfect as f64 + s.good as f64 * 0.65) / denom;
+                        s.live_acc = (acc_rt * 100.0) as f32;
+                        s.live_score = if s.perfect == total_notes && total_notes > 0 {
+                            1_000_000
+                        } else if is_challenge {
+                            (acc_full * 1_000_000.0).round().clamp(0.0, 1_000_000.0) as u32
+                        } else {
+                            let combo_part = (s.max_combo as f64 / denom) * 100_000.0;
+                            (acc_full * 900_000.0 + combo_part).round().clamp(0.0, 1_000_000.0) as u32
+                        };
+                        s.total_score = s.base_total_score + s.live_score as u64;
+                        snap_to_push = Some((
+                            res_time,
+                            SlotDelayedSnapshot {
+                                live_acc: s.live_acc,
+                                live_score: s.live_score,
+                                combo: s.combo,
+                                total_score: s.total_score,
+                            },
+                        ));
+                    }
+                }
+                let tl = g.timelines.entry(slot).or_default();
+                tl.touches.push_back((res_time, touches));
+                while tl.touches.len() > 360 {
+                    tl.touches.pop_front();
+                }
+                for j in judgements {
+                    if tl.seen_judgements.insert(j.dedup_key()) {
+                        let jt = match j {
+                            MirrorJudgeEvent::HoldStart { time, .. } => time,
+                            MirrorJudgeEvent::Judged { time, .. } => time,
+                        };
+                        tl.judgements.push((jt, j));
+                    }
+                }
+                if let Some(sn) = snap_to_push {
+                    tl.snapshots.push(sn);
+                }
+            }
+        }
+        StudioBusEvent::EndingAction(action) => {
+            ENDING_ACTION.store(action, Ordering::SeqCst);
+        }
+        StudioBusEvent::PreviewCoverBytes { bytes, .. } => {
+            match bytes {
+                Some(b) => {
+                    let cover_file = mirror_cache_root().join("remote_preview_cover.jpg");
+                    let _ = std::fs::write(&cover_file, &b);
+                    set_preview_cover_path(Some(cover_file));
+                    crate::track_window::set_preview_cover_bytes(Some(b));
+                }
+                None => {
+                    set_preview_cover_path(None);
+                    crate::track_window::set_preview_cover_bytes(None);
+                }
+            }
+        }
+        StudioBusEvent::DirectorToast { msg, kind } => {
+            let q = TOAST_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()));
+            if let Ok(mut guard) = q.lock() {
+                guard.push_back((msg, kind));
+            }
+        }
+    }
+}
+
 // ==================== AUTOMATED STABILITY & NETWORK CHAOS TEST ENDPOINTS ====================
 
 /// Starts an isolated Mirror Host TCP acceptor on `127.0.0.1:0` (ephemeral port) running the
@@ -7743,7 +8834,7 @@ pub fn start_ephemeral_host_server() -> std::io::Result<SocketAddr> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     thread::Builder::new()
-        .name(format!("phira-test-host-{}", addr.port()))
+        .name(format!("philive-test-host-{}", addr.port()))
         .spawn(move || {
             for incoming in listener.incoming().flatten() {
                 if let Ok(peer) = incoming.peer_addr() {
@@ -7761,6 +8852,9 @@ pub fn reset_host_test_state(tournament_mode: bool, cache_dir: Option<PathBuf>) 
         *g = cache_dir;
     }
     NORMAL_DISCONNECT_GRACE_MS.store(15_000, Ordering::SeqCst);
+    if let Ok(mut g) = ACTIVE_STUDIO_LAUNCH.get_or_init(|| Mutex::new(None)).lock() {
+        *g = None;
+    }
     TOURNAMENT_ROUND_PLAYING.store(false, Ordering::SeqCst);
     TOURNAMENT_IN_SETTLEMENT.store(false, Ordering::SeqCst);
     HOST_TOURNAMENT_PAUSED.store(false, Ordering::SeqCst);

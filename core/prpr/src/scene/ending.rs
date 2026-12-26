@@ -29,7 +29,6 @@ pub struct RecordUpdateState {
 pub struct EndingScene {
     background: SafeTexture,
     illustration: SafeTexture,
-    player: SafeTexture,
     icons: [SafeTexture; 8],
     icon_retry: SafeTexture,
     icon_proceed: SafeTexture,
@@ -40,15 +39,11 @@ pub struct EndingScene {
 
     info: ChartInfo,
     result: PlayResult,
-    player_name: String,
     player_rks: Option<f32>,
-    autoplay: bool,
-    use_keyboard: bool,
     speed: f32,
     mods: Mods,
     next: u8, // 0 -> none, 1 -> pop, 2 -> exit
     update_state: Option<RecordUpdateState>,
-    rated: bool,
 
     upload_fn: Option<UploadFn>,
     upload_task: Option<(Task<Result<RecordUpdateState>>, MessageHandle)>,
@@ -75,7 +70,7 @@ impl EndingScene {
     pub fn new(
         background: SafeTexture,
         illustration: SafeTexture,
-        player: SafeTexture,
+        _player: SafeTexture,
         icons: [SafeTexture; 8],
         icon_retry: SafeTexture,
         icon_proceed: SafeTexture,
@@ -106,7 +101,6 @@ impl EndingScene {
         Ok(Self {
             background,
             illustration,
-            player,
             icons,
             icon_retry,
             icon_proceed,
@@ -129,14 +123,10 @@ impl EndingScene {
                     new_rks: None,
                 })
             },
-            rated: upload_task.is_some(),
 
             info,
             result,
-            player_name: config.player_name.clone(),
             player_rks,
-            autoplay: config.autoplay(),
-            use_keyboard: config.use_keyboard,
             speed: config.speed,
             mods: config.mods,
             next: 0,
@@ -236,7 +226,7 @@ impl EndingScene {
             .color(Color::from_rgba(88, 214, 255, 255))
             .draw_using(&BOLD_FONT);
         let hdr_r = ui
-            .text("Phira Live")
+            .text("PhiLive")
             .pos(-0.88, top_y)
             .anchor(0.0, 0.5)
             .no_baseline()
@@ -390,7 +380,7 @@ impl EndingScene {
             Color::from_rgba(255, 255, 255, 26),
         );
 
-        // Giant 7-Digit Score + Phira Grade Icon
+        // Giant 7-Digit Score + PhiLive Grade Icon
         ui.text(format!("{:07}", act.score))
             .pos(-0.87, -0.075)
             .anchor(0.0, 0.5)
@@ -731,6 +721,8 @@ impl Scene for EndingScene {
         if tm.now() >= 0.
             && !crate::rephi::is_offline_rendering()
             && !crate::mirror::tablet_audio_offload_active()
+            && !(crate::mirror::studio_node_role() == crate::mirror::StudioNodeRole::Dashboard
+                && !crate::mirror::pld_monitor_audio_enabled())
             && self.bgm.paused()
         {
             self.bgm.play()?;
@@ -1168,7 +1160,7 @@ impl Scene for EndingScene {
         ui.alpha(pf, |ui| {
             let cy = -top + 0.082;
             let tr = ui
-                .text("Phira Live")
+                .text("PhiLive")
                 .pos(-0.91, cy)
                 .anchor(0., 0.5)
                 .no_baseline()

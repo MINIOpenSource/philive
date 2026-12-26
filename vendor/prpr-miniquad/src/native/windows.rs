@@ -14,6 +14,23 @@ static CUSTOM_TITLEBAR_ENABLED: AtomicBool = AtomicBool::new(false);
 static TITLEBAR_HEIGHT_PX: AtomicI32 = AtomicI32::new(48);
 static TITLEBAR_RIGHT_BTNS_W_PX: AtomicI32 = AtomicI32::new(150);
 static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
+static DROPPED_FILES: std::sync::OnceLock<std::sync::Mutex<Vec<std::path::PathBuf>>> =
+    std::sync::OnceLock::new();
+
+pub fn take_dropped_files() -> Vec<std::path::PathBuf> {
+    DROPPED_FILES
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default()
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn DragAcceptFiles(hwnd: HWND, f_accept: i32);
+    fn DragQueryFileW(hdrop: *mut std::ffi::c_void, i_file: UINT, lpsz_file: *mut u16, cch: UINT) -> UINT;
+    fn DragFinish(hdrop: *mut std::ffi::c_void);
+}
 
 #[repr(C)]
 struct DwmMargins {
@@ -48,9 +65,17 @@ pub fn is_custom_titlebar_enabled() -> bool {
     CUSTOM_TITLEBAR_ENABLED.load(Ordering::Relaxed)
 }
 
+static CUSTOM_MIN_W: AtomicI32 = AtomicI32::new(960);
+static CUSTOM_MIN_H: AtomicI32 = AtomicI32::new(600);
+
 pub fn set_custom_titlebar_metrics(height_px: i32, right_buttons_width_px: i32) {
     TITLEBAR_HEIGHT_PX.store(height_px.max(0), Ordering::Relaxed);
     TITLEBAR_RIGHT_BTNS_W_PX.store(right_buttons_width_px.max(0), Ordering::Relaxed);
+}
+
+pub fn set_custom_min_size(min_w: i32, min_h: i32) {
+    CUSTOM_MIN_W.store(min_w.max(200), Ordering::Relaxed);
+    CUSTOM_MIN_H.store(min_h.max(160), Ordering::Relaxed);
 }
 
 pub fn window_minimize() {
@@ -133,7 +158,7 @@ unsafe fn apply_dwm_custom_frame(hwnd: HWND) {
 
 use winapi::{
     shared::{
-        minwindef::{DWORD, HINSTANCE, HIWORD, LOWORD, LPARAM, LRESULT, UINT, WPARAM},
+        minwindef::{DWORD, HIWORD, LOWORD, LPARAM, LRESULT, UINT, WPARAM},
         ntdef::{HRESULT, NULL},
         windef::{HCURSOR, HDC, HICON, HMONITOR, HWND, POINT, RECT},
     },
@@ -199,8 +224,87 @@ unsafe fn pump_live_frame(
     display.in_frame = false;
 }
 
+unsafe fn query_monitor_dpi_scale(hwnd: HWND) -> f32 {
+    let mut dpi: u32 = 96;
+    if !hwnd.is_null() {
+        let user32 = LoadLibraryA(b"user32.dll\0".as_ptr() as *const _);
+        if !user32.is_null() {
+            let p = GetProcAddress(user32, b"GetDpiForWindow\0".as_ptr() as *const _);
+            if !p.is_null() {
+                let f: extern "system" fn(HWND) -> UINT = std::mem::transmute(p);
+                let v = f(hwnd);
+                if v >= 48 {
+                    dpi = v;
+                }
+            }
+            FreeLibrary(user32);
+        }
+    }
+    if dpi == 96 {
+        let shcore = LoadLibraryA(b"shcore.dll\0".as_ptr() as *const _);
+        if !shcore.is_null() {
+            let p = GetProcAddress(shcore, b"GetDpiForMonitor\0".as_ptr() as *const _);
+            if !p.is_null() {
+                let f: extern "system" fn(
+                    HMONITOR,
+                    MONITOR_DPI_TYPE,
+                    *mut UINT,
+                    *mut UINT,
+                ) -> HRESULT = std::mem::transmute(p);
+                let hm = if !hwnd.is_null() {
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                } else {
+                    MonitorFromPoint(POINT { x: 1, y: 1 }, MONITOR_DEFAULTTONEAREST)
+                };
+                if !hm.is_null() {
+                    let mut dpix: UINT = 0;
+                    let mut dpiy: UINT = 0;
+                    if f(hm, MDT_EFFECTIVE_DPI, &mut dpix, &mut dpiy) == 0 && dpix >= 48 {
+                        dpi = dpix;
+                    }
+                }
+            }
+            FreeLibrary(shcore);
+        }
+    }
+    (dpi as f32 / 96.0).clamp(0.75, 4.0)
+}
+
+unsafe fn get_system_metrics_for_dpi(index: i32, dpi: u32) -> i32 {
+    let user32 = LoadLibraryA(b"user32.dll\0".as_ptr() as *const _);
+    if !user32.is_null() {
+        let p = GetProcAddress(user32, b"GetSystemMetricsForDpi\0".as_ptr() as *const _);
+        if !p.is_null() {
+            let f: extern "system" fn(i32, UINT) -> i32 = std::mem::transmute(p);
+            let res = f(index, dpi.max(96));
+            FreeLibrary(user32);
+            return res;
+        }
+        FreeLibrary(user32);
+    }
+    GetSystemMetrics(index)
+}
+
 unsafe fn pre_init_process_dpi(high_dpi: bool) {
     if !high_dpi {
+        return;
+    }
+    // Prefer Per-Monitor v2 DPI awareness (Windows 10 1703+) so dragging across mixed-DPI
+    // monitors triggers WM_DPICHANGED cleanly without bitmap upscaling.
+    let user32 = LoadLibraryA(b"user32.dll\0".as_ptr() as *const _);
+    let mut configured = false;
+    if !user32.is_null() {
+        let p = GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr() as *const _);
+        if !p.is_null() {
+            let f: extern "system" fn(*mut std::ffi::c_void) -> i32 = std::mem::transmute(p);
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
+            if f((-4isize) as *mut std::ffi::c_void) != 0 {
+                configured = true;
+            }
+        }
+        FreeLibrary(user32);
+    }
+    if configured {
         return;
     }
     let shcore = LoadLibraryA(b"shcore.dll\0".as_ptr() as *const _);
@@ -208,7 +312,9 @@ unsafe fn pre_init_process_dpi(high_dpi: bool) {
         let p = GetProcAddress(shcore, b"SetProcessDpiAwareness\0".as_ptr() as *const _);
         if !p.is_null() {
             let f: extern "system" fn(PROCESS_DPI_AWARENESS) -> HRESULT = std::mem::transmute(p);
-            let _ = f(PROCESS_SYSTEM_DPI_AWARE);
+            if f(PROCESS_PER_MONITOR_DPI_AWARE) != 0 {
+                let _ = f(PROCESS_SYSTEM_DPI_AWARE);
+            }
         }
         FreeLibrary(shcore);
     }
@@ -473,8 +579,11 @@ unsafe extern "system" fn win32_wndproc(
                 let style = GetWindowLongW(hwnd, GWL_STYLE) as DWORD;
                 if (style & WS_CAPTION) != 0 && IsZoomed(hwnd) != 0 {
                     let params = &mut *(lparam as *mut NcCalcSizeParams);
-                    let frame_x = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                    let frame_y = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    let dpi = (query_monitor_dpi_scale(hwnd) * 96.0).round() as u32;
+                    let frame_x = get_system_metrics_for_dpi(SM_CXSIZEFRAME, dpi)
+                        + get_system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
+                    let frame_y = get_system_metrics_for_dpi(SM_CYSIZEFRAME, dpi)
+                        + get_system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
                     params.rgrc[0].left += frame_x;
                     params.rgrc[0].top += frame_y;
                     params.rgrc[0].right -= frame_x;
@@ -496,8 +605,11 @@ unsafe extern "system" fn win32_wndproc(
             }
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lparam as *mut MINMAXINFO);
-                mmi.ptMinTrackSize.x = 960;
-                mmi.ptMinTrackSize.y = 600;
+                let scale = query_monitor_dpi_scale(hwnd);
+                let mw = CUSTOM_MIN_W.load(Ordering::Relaxed) as f32;
+                let mh = CUSTOM_MIN_H.load(Ordering::Relaxed) as f32;
+                mmi.ptMinTrackSize.x = (mw * scale).round() as i32;
+                mmi.ptMinTrackSize.y = (mh * scale).round() as i32;
                 return 0;
             }
             WM_NCHITTEST => {
@@ -511,10 +623,11 @@ unsafe extern "system" fn win32_wndproc(
                         let h = (wr.bottom - wr.top).max(1);
                         let lx = sx - wr.left;
                         let ly = sy - wr.top;
+                        let scale = query_monitor_dpi_scale(hwnd);
 
                         if IsZoomed(hwnd) == 0 && (style & WS_SIZEBOX) != 0 {
-                            let b = 8;
-                            let c = 16;
+                            let b = (8.0 * scale).round().max(6.0) as i32;
+                            let c = (16.0 * scale).round().max(12.0) as i32;
                             if lx < c && ly < b || lx < b && ly < c {
                                 return HTTOPLEFT;
                             }
@@ -576,6 +689,32 @@ unsafe extern "system" fn win32_wndproc(
     }
 
     match umsg {
+        0x0233 /* WM_DROPFILES */ => {
+            let hdrop = wparam as *mut std::ffi::c_void;
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+            let mut paths = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+                if len > 0 {
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    let got = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
+                    if got > 0 {
+                        let s = String::from_utf16_lossy(&buf[..got as usize]);
+                        paths.push(std::path::PathBuf::from(s));
+                    }
+                }
+            }
+            DragFinish(hdrop);
+            if !paths.is_empty() {
+                if let Ok(mut g) = DROPPED_FILES
+                    .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+                    .lock()
+                {
+                    g.extend(paths);
+                }
+            }
+            return 0;
+        }
         WM_CLOSE => {
             // only give user a chance to intervene when sapp_quit() wasn't already called
             if !display.display_data.quit_ordered {
@@ -621,6 +760,38 @@ unsafe extern "system" fn win32_wndproc(
         }
         WM_TIMER if wparam == SIZEMOVE_TIMER_ID && display.in_size_move => {
             pump_live_frame(hwnd, display, context, event_handler);
+            return 0;
+        }
+        0x02E0 /* WM_DPICHANGED */ => {
+            let new_dpi = HIWORD(wparam as u32).max(48) as f32;
+            let new_scale = (new_dpi / 96.0).clamp(0.75, 4.0);
+            display.window_scale = new_scale;
+            if display.dpi_aware {
+                display.content_scale = new_scale;
+                display.mouse_scale = 1.0;
+            } else {
+                display.content_scale = 1.0;
+                display.mouse_scale = 1.0 / new_scale;
+            }
+            let suggested = lparam as *const RECT;
+            if !suggested.is_null() {
+                let r = &*suggested;
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    (r.right - r.left).max(1),
+                    (r.bottom - r.top).max(1),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            display.update_dimensions(hwnd);
+            event_handler.resize_event(
+                context.with_display(display),
+                display.display_data.screen_width as f32,
+                display.display_data.screen_height as f32,
+            );
             return 0;
         }
         WM_SIZE => {
@@ -1014,6 +1185,9 @@ unsafe fn create_window(
         GetModuleHandleW(NULL as _), // hInstance
         NULL as _,                   // lparam
     );
+    if !hwnd.is_null() {
+        DragAcceptFiles(hwnd, 1);
+    }
     MAIN_HWND.store(hwnd as usize, Ordering::SeqCst);
     if CUSTOM_TITLEBAR_ENABLED.load(Ordering::Relaxed) && !fullscreen {
         apply_dwm_custom_frame(hwnd);
@@ -1116,86 +1290,15 @@ impl Display {
     }
 
     unsafe fn init_dpi(&mut self, high_dpi: bool) {
-        unsafe fn get_proc_address<T>(lib: HINSTANCE, proc: &[u8]) -> Option<T> {
-            let proc = GetProcAddress(lib, proc.as_ptr() as *const _);
-
-            if proc.is_null() {
-                return None;
-            }
-            return Some(std::mem::transmute_copy(&proc));
-        }
-
-        let user32 = LoadLibraryA(b"user32.dll\0".as_ptr() as *const _);
-
-        let mut setprocessdpiaware: Option<extern "system" fn() -> bool> = None;
-        if user32.is_null() == false {
-            setprocessdpiaware = get_proc_address(user32, b"SetProcessDPIAware\0");
-        }
-
-        let shcore = LoadLibraryA(b"shcore.dll\0".as_ptr() as *const _);
-
-        let mut setprocessdpiawareness: Option<
-            extern "system" fn(_: PROCESS_DPI_AWARENESS) -> HRESULT,
-        > = None;
-        let mut getdpiformonitor: Option<
-            extern "system" fn(
-                _: HMONITOR,
-                _: MONITOR_DPI_TYPE,
-                _: *mut UINT,
-                _: *mut UINT,
-            ) -> HRESULT,
-        > = None;
-
-        if shcore.is_null() == false {
-            setprocessdpiawareness = get_proc_address(shcore, b"SetProcessDpiAwareness\0");
-            getdpiformonitor = get_proc_address(shcore, b"GetDpiForMonitor\0");
-        }
-
-        if let Some(setprocessdpiawareness) = setprocessdpiawareness {
-            // if the app didn't request HighDPI rendering, let Windows do the upscaling
-            let mut process_dpi_awareness = PROCESS_SYSTEM_DPI_AWARE;
-            self.dpi_aware = true;
-            if !high_dpi {
-                process_dpi_awareness = PROCESS_DPI_UNAWARE;
-                self.dpi_aware = false;
-            }
-            setprocessdpiawareness(process_dpi_awareness);
-        } else if let Some(setprocessdpiaware) = setprocessdpiaware {
-            setprocessdpiaware();
-            self.dpi_aware = true;
-        }
-        // get dpi scale factor for main monitor
-        if let Some(getdpiformonitor) = getdpiformonitor {
-            if self.dpi_aware {
-                let pt = POINT { x: 1, y: 1 };
-                let hm = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-                let mut dpix: UINT = 0;
-                let mut dpiy: UINT = 0;
-                let hr = getdpiformonitor(
-                    hm,
-                    MDT_EFFECTIVE_DPI,
-                    &mut dpix as *mut _ as _,
-                    &mut dpiy as *mut _ as _,
-                );
-                assert_eq!(hr, 0);
-                //  clamp window scale to an integer factor
-                self.window_scale = dpix as f32 / 96.0;
-            }
-        } else {
-            self.window_scale = 1.0;
-        }
+        self.dpi_aware = high_dpi;
         if high_dpi {
+            self.window_scale = query_monitor_dpi_scale(self.wnd);
             self.content_scale = self.window_scale;
             self.mouse_scale = 1.0;
         } else {
+            self.window_scale = 1.0;
             self.content_scale = 1.0;
-            self.mouse_scale = 1.0 / self.window_scale;
-        }
-        if !user32.is_null() {
-            FreeLibrary(user32);
-        }
-        if !shcore.is_null() {
-            FreeLibrary(shcore);
+            self.mouse_scale = 1.0;
         }
     }
 }
@@ -1205,14 +1308,38 @@ where
     F: 'static + FnOnce(&mut Context) -> Box<dyn EventHandler>,
 {
     unsafe {
-        // Set DPI awareness BEFORE creating the HWND so Windows DWM does not bitmap-upscale (blur) PLD!
+        // Set Per-Monitor v2 DPI awareness BEFORE creating the HWND so Windows DWM does not
+        // bitmap-upscale (blur) the window, and scale logical initial dimensions to physical pixels.
         pre_init_process_dpi(conf.high_dpi);
+        let (init_w, init_h) = if conf.high_dpi && !conf.fullscreen {
+            let scale = query_monitor_dpi_scale(null_mut());
+            let mut w = (conf.window_width as f32 * scale).round() as i32;
+            let mut h = (conf.window_height as f32 * scale).round() as i32;
+            let hm = MonitorFromPoint(POINT { x: 1, y: 1 }, MONITOR_DEFAULTTONEAREST);
+            if !hm.is_null() {
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as DWORD;
+                if GetMonitorInfoW(hm, &mut mi) != 0 {
+                    let max_w = ((mi.rcWork.right - mi.rcWork.left) as f32 * 0.94).round() as i32;
+                    let max_h = ((mi.rcWork.bottom - mi.rcWork.top) as f32 * 0.94).round() as i32;
+                    if max_w > 320 {
+                        w = w.min(max_w);
+                    }
+                    if max_h > 240 {
+                        h = h.min(max_h);
+                    }
+                }
+            }
+            (w.max(320), h.max(240))
+        } else {
+            (conf.window_width as i32, conf.window_height as i32)
+        };
         let (wnd, dc) = create_window(
             &conf.window_title,
             conf.fullscreen,
             conf.window_resizable,
-            conf.window_width as _,
-            conf.window_height as _,
+            init_w,
+            init_h,
             conf.headless,
         );
         if let Some(icon) = &conf.icon {

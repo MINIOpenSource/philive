@@ -22,26 +22,26 @@ function requireConfig(config: Record<string, string>, key: string): string {
 }
 
 const localConfig = loadProperties(path.resolve(__dirname, "..", "local.properties"));
-const COPY_ENABLED = localConfig["copyLibphira.enabled"]?.toLowerCase() === "true";
+const COPY_ENABLED = localConfig["copyLibphilive.enabled"]?.toLowerCase() === "true";
 
 function ensureWslFile(src: string, distro: string, timeout = 60000, interval = 2000): void {
   if (fs.existsSync(src)) return;
   const wslRoot = `\\\\wsl.localhost\\${distro}`;
-  console.log(`[copyLibphira] not available, starting WSL (${wslRoot})...`);
+  console.log(`[copyLibphilive] not available, starting WSL (${wslRoot})...`);
   try {
     fs.readdirSync(wslRoot);
   } catch {
     try {
       execSync(`wsl -d ${distro} echo "wsl ready"`, { timeout: 15000 });
     } catch (e) {
-      console.warn(`[copyLibphira] wsl command failed: ${e}`);
+      console.warn(`[copyLibphilive] wsl command failed: ${e}`);
     }
   }
   const deadline = Date.now() + timeout;
   while (!fs.existsSync(src)) {
     if (Date.now() >= deadline)
-      throw new Error(`[copyLibphira] timeout (${timeout / 1000}s), not found: ${src}`);
-    console.log(`[copyLibphira] waiting for wsl...`);
+      throw new Error(`[copyLibphilive] timeout (${timeout / 1000}s), not found: ${src}`);
+    console.log(`[copyLibphilive] waiting for wsl...`);
     const end = Date.now() + interval;
     while (Date.now() < end) {}
   }
@@ -54,20 +54,20 @@ hvigor.nodesEvaluated(() => {
   const hapContext = node.getContext(OhosPluginId.OHOS_HAP_PLUGIN) as OhosHapContext;
   hapContext?.targets((target: Target) => {
     node.registerTask({
-      name: `${target.getTargetName()}@copyLibphira`,
+      name: `${target.getTargetName()}@copyLibphilive`,
       run() {
         if (!COPY_ENABLED) {
-          console.log("[copyLibphira] disabled, skipping.");
+          console.log("[copyLibphilive] disabled, skipping.");
           return;
         }
-        const libphiraSrc = requireConfig(localConfig, "libphira.src");
+        const libphiliveSrc = requireConfig(localConfig, "libphilive.src");
         const wslDistro = requireConfig(localConfig, "wsl.distro");
-        const dest = path.resolve(__dirname, "libs", "arm64-v8a", "libphira.so");
-        console.log(`[copyLibphira] src: ${libphiraSrc}`);
-        console.log(`[copyLibphira] dest: ${dest}`);
-        ensureWslFile(libphiraSrc, wslDistro);
+        const dest = path.resolve(__dirname, "libs", "arm64-v8a", "libphilive.so");
+        console.log(`[copyLibphilive] src: ${libphiliveSrc}`);
+        console.log(`[copyLibphilive] dest: ${dest}`);
+        ensureWslFile(libphiliveSrc, wslDistro);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(libphiraSrc, dest);
+        fs.copyFileSync(libphiliveSrc, dest);
       },
       postDependencies: [`${target.getTargetName()}@PackageHap`],
     });

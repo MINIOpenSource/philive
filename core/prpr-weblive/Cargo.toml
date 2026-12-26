@@ -12,3 +12,6 @@ miniquad = { workspace = true }
 prpr = { path = "../prpr", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

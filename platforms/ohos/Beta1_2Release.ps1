@@ -1,7 +1,7 @@
 param(
-    [string]$Source = (Join-Path $PSScriptRoot "build\outputs\default\phira_ohos_base-default-signed.app"),
+    [string]$Source = (Join-Path $PSScriptRoot "build\outputs\default\philive_ohos_base-default-signed.app"),
     [string]$OutDir = (Join-Path $PSScriptRoot "build\outputs\default-unsigned-patch"),
-    [string]$OutName = "phira_ohos_base-default-unsigned-patch.app",
+    [string]$OutName = "philive_ohos_base-default-unsigned-patch.app",
     [string]$SevenZip = "7z",
     [switch]$KeepTemp
 )
@@ -56,7 +56,7 @@ if (-not (Test-Path -LiteralPath $Source)) {
 }
 $resolvedSource = (Resolve-Path -LiteralPath $Source).ProviderPath
 
-$temp     = Join-Path $env:TEMP ("phira_patch_{0}" -f ([guid]::NewGuid().ToString('N')))
+$temp     = Join-Path $env:TEMP ("philive_patch_{0}" -f ([guid]::NewGuid().ToString('N')))
 $stageApp = Join-Path $temp "stage_app"
 $stageHap = Join-Path $temp "stage_hap"
 $workHap  = Join-Path $temp "hap_content"

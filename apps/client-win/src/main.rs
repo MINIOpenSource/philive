@@ -6,5 +6,5 @@ fn main() {
     if let Ok(raw) = zstd::stream::decode_all(EMBEDDED_ASSETS_ZST) {
         prpr::embedded_assets::register_embedded_pack(raw);
     }
-    phira::quad_main();
+    philive::quad_main();
 }

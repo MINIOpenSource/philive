@@ -1,4 +1,4 @@
-//! Tournament management engine for Phira Live:
+//! Tournament management engine for PhiLive:
 //! - Persistent device-to-player roster & seat/team binding (`tournament_roster.json`)
 //! - Match formats (`Points`, `BO1`, `BO3`, `BO5`, `BO7`), Red vs Blue series tracking, and remake rollback
 //! - Persistent Map Pool (`tournament_pool.json`) & Client-Server Collaborative Ban/Pick (BP) state machine
@@ -257,7 +257,7 @@ pub struct BpTurn {
     pub is_pick: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchSeriesSummary {
     pub format: TournamentFormat,
     pub red_name: String,
@@ -328,13 +328,19 @@ impl Default for TournamentEngine {
 
 impl TournamentEngine {
     fn server_dir() -> Option<PathBuf> {
-        #[cfg(all(target_os = "windows", feature = "server"))]
+        #[cfg(all(
+            not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")),
+            feature = "server"
+        ))]
         {
             let dir = crate::embedded_assets::desktop_app_dir("server");
             let _ = std::fs::create_dir_all(&dir);
             Some(dir)
         }
-        #[cfg(not(all(target_os = "windows", feature = "server")))]
+        #[cfg(not(all(
+            not(any(target_os = "android", target_os = "ios", target_env = "ohos", target_arch = "wasm32")),
+            feature = "server"
+        )))]
         {
             None
         }
@@ -1100,8 +1106,47 @@ pub fn build_sync_payload_for(slot: u8, player_name: &str, team: u8) -> Tourname
     }
 }
 
+pub fn apply_remote_studio_tournament_state(
+    summary: &MatchSeriesSummary,
+    pool: Vec<TournamentPoolEntry>,
+) {
+    if let Ok(mut g) = engine().lock() {
+        g.format = summary.format;
+        g.red_name = summary.red_name.clone();
+        g.blue_name = summary.blue_name.clone();
+        g.red_wins = summary.red_wins;
+        g.blue_wins = summary.blue_wins;
+        g.last_round_winner = summary.last_round_winner;
+        g.current_turn = summary.current_turn;
+        g.picked_key = summary.picked_key.clone();
+        g.auto_dispatch_pick = summary.auto_dispatch_pick;
+        g.view_mode = summary.view_mode;
+        g.dual_left = summary.dual_left;
+        g.dual_right = summary.dual_right;
+        g.pool = pool;
+    }
+}
+
 pub fn reset_tournament_engine_for_test() {
     if let Ok(mut g) = engine().lock() {
         *g = TournamentEngine::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tournament_format_thresholds_and_labels() {
+        assert!(!TournamentFormat::Points.is_bo());
+        assert_eq!(TournamentFormat::Points.target_wins(), 0);
+        assert_eq!(TournamentFormat::Bo1.target_wins(), 1);
+        assert_eq!(TournamentFormat::Bo3.target_wins(), 2);
+        assert_eq!(TournamentFormat::Bo5.target_wins(), 3);
+        assert_eq!(TournamentFormat::Bo7.target_wins(), 4);
+        assert_eq!(team_label(1), "红方");
+        assert_eq!(team_label(2), "蓝方");
+        assert_eq!(team_label(0), "个人");
     }
 }

@@ -24,7 +24,7 @@ use std::{
 
 fn build_conf() -> Conf {
     Conf {
-        window_title: "Phira WebLive".to_string(),
+        window_title: "PhiLive WebLive".to_string(),
         window_width: 1280,
         window_height: 720,
         window_resizable: true,
@@ -258,7 +258,7 @@ async fn run() -> Result<()> {
     }
     let mut painter = TextPainter::new(font, None);
 
-    // Pre-cache all static Phira assets (respack, rank, mod, icons) once at startup
+    // Pre-cache all static PhiLive assets (respack, rank, mod, icons) once at startup
     prpr::core::preload_wasm_static_assets().await;
 
     let shared = Rc::new(RefCell::new(SharedPollState::default()));

@@ -1,4 +1,4 @@
-//! Minimal stubbed HTTP client types for offline Phira Live.
+//! Minimal stubbed HTTP client types for offline PhiLive.
 
 mod model;
 pub use model::*;
@@ -126,15 +126,6 @@ impl Client {
         } else {
             request
         }
-    }
-
-    pub fn clear_cache<T: Object + 'static>(id: i32) -> Result<bool> {
-        let map = obtain_map_cache::<T>();
-        let mut guard = map.lock().unwrap();
-        let Some(actual_map) = guard.downcast_mut::<ObjectMap<T>>() else {
-            unreachable!()
-        };
-        Ok(actual_map.pop(&id).is_some())
     }
 
     pub async fn load<T: Object + 'static>(id: i32) -> Result<Arc<T>> {

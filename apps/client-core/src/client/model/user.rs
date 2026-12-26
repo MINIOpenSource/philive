@@ -145,12 +145,6 @@ static RESULTS: Lazy<Mutex<UserResultMap>> = Lazy::new(Mutex::default);
 pub struct UserManager;
 
 impl UserManager {
-    pub fn clear_cache(id: i32) -> Result<()> {
-        TASKS.blocking_lock().remove(&id);
-        RESULTS.blocking_lock().remove(&id);
-        Ok(())
-    }
-
     pub fn request(id: i32) {
         let mut tasks = TASKS.blocking_lock();
         if tasks.contains_key(&id) {

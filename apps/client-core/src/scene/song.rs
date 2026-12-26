@@ -27,7 +27,6 @@ use ::rand::{thread_rng, Rng};
 use anyhow::{bail, Context, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, Utc};
-use core::f32;
 use futures_util::StreamExt;
 use inputbox::{InputBox, InputMode};
 use macroquad::prelude::*;
@@ -60,7 +59,7 @@ use sha2::{Digest, Sha256};
 use std::{
     any::Any,
     borrow::Cow,
-    collections::{hash_map, BTreeMap, HashMap, VecDeque},
+    collections::BTreeMap,
     fs::File,
     io::{BufWriter, Cursor, Seek, Write},
     path::Path,
@@ -896,6 +895,7 @@ impl SongScene {
                 .ok()
                 .map(|root| std::path::PathBuf::from(format!("{root}/{local_path}")))
         };
+        #[cfg(closed)]
         let can_rated = id.is_some() || local_path.starts_with(':');
         #[cfg(feature = "video")]
         let local_path = local_path.to_owned();
@@ -945,9 +945,13 @@ impl SongScene {
             config.res_pack_path = {
                 let id = get_data().respack_id;
                 if id == 0 {
-                    None
+                    Some(prpr::core::BUILTIN_RESPACK_A.to_owned())
+                } else if id == 1 {
+                    Some(prpr::core::BUILTIN_RESPACK_B.to_owned())
+                } else if let Some(rel) = get_data().respacks.get(id - 2) {
+                    Some(format!("{}/{rel}", dir::respacks()?))
                 } else {
-                    Some(format!("{}/{}", dir::respacks()?, get_data().respacks[id - 1]))
+                    Some(prpr::core::BUILTIN_RESPACK_A.to_owned())
                 }
             };
             let chart_updated = info.chart_updated;

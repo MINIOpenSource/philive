@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.2.2)'
+        description: 'Release version (e.g. 0.3.0)'
         required: true
-        default: '0.2.2'
+        default: '0.3.0'
 
 permissions:
   contents: write
@@ -39,38 +39,270 @@ jobs:
   windows:
     needs: meta
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            triple: i686-pc-windows-msvc
+            vcvars: x86
+          - arch: x86_64
+            triple: x86_64-pc-windows-msvc
+            vcvars: amd64
+          - arch: arm64
+            triple: aarch64-pc-windows-msvc
+            vcvars: amd64_arm64
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Rust
+      - name: Setup MSVC Developer Prompt (${{ matrix.vcvars }})
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.vcvars }}
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: false
+          install: make diffutils tar curl
+
+      - name: Setup Rust (${{ matrix.triple }})
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+
+      - name: Cache Minimal Static FFmpeg (${{ matrix.triple }})
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/${{ matrix.triple }}
+          key: ffmpeg-min-${{ matrix.triple }}-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg (${{ matrix.triple }})
+        shell: msys2 {0}
+        env:
+          MSYS2_PATH_TYPE: inherit
+        run: |
+          # Ensure MSVC link.exe precedes MSYS2 /usr/bin/link
+          CL_DIR="$(dirname "$(command -v cl.exe)")"
+          export PATH="$CL_DIR:$PATH"
+          bash scripts/build-minimal-ffmpeg.sh "${{ matrix.triple }}"
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: win-x64
+          key: win-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLS & PLC (Windows single-file)
+      - name: Build PLC, PLS, PLR, PLD, PLH (Windows ${{ matrix.arch }})
         shell: pwsh
         env:
-          PHIRA_LIVE_VERSION: ${{ needs.meta.outputs.version }}
+          PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          .\scripts\build-win-server.ps1 -Version "${{ needs.meta.outputs.version }}"
-          .\scripts\build-win-client.ps1 -Version "${{ needs.meta.outputs.version }}"
+          if (Test-Path "C:\Program Files\LLVM\bin") { $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH" }
+          if (Get-Command choco -ErrorAction SilentlyContinue) { choco install -y nasm --no-progress | Out-Null; $env:PATH = "C:\Program Files\NASM;$env:PATH" }
+          .\scripts\build-win-server.ps1 -Version "${{ needs.meta.outputs.version }}" -Arch "${{ matrix.arch }}"
+          .\scripts\build-win-client.ps1 -Version "${{ needs.meta.outputs.version }}" -Arch "${{ matrix.arch }}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-binaries
+          name: windows-${{ matrix.arch }}
           path: |
-            release/PLS-${{ needs.meta.outputs.version }}.exe
-            release/PLC-${{ needs.meta.outputs.version }}.exe
+            release/PLC-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
+            release/PLS-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
+            release/PLR-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
+            release/PLD-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
+            release/PLH-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
+          if-no-files-found: error
+
+  linux:
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            triple: i686-unknown-linux-gnu
+          - arch: x86_64
+            triple: x86_64-unknown-linux-gnu
+          - arch: arm64
+            triple: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Cross-Compile Toolchains & ALSA
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            sudo apt-get install -y pkg-config libasound2-dev libwayland-dev
+          elif [ "${{ matrix.arch }}" = "x86" ]; then
+            sudo dpkg --add-architecture i386
+            sudo apt-get update
+            sudo apt-get install -y pkg-config gcc-multilib libc6-dev-i386 libasound2-dev:i386 libwayland-dev:i386
+          elif [ "${{ matrix.arch }}" = "arm64" ]; then
+            sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources || true
+            cat <<'EOF' | sudo tee /etc/apt/sources.list.d/arm64-ports.list
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main restricted universe multiverse
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-updates main restricted universe multiverse
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-security main restricted universe multiverse
+          EOF
+            sudo dpkg --add-architecture arm64
+            sudo apt-get update
+            sudo apt-get install -y pkg-config gcc-aarch64-linux-gnu libasound2-dev:arm64 libwayland-dev:arm64
+          fi
+
+      - name: Setup Rust (${{ matrix.triple }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+
+      - name: Cache Minimal Static FFmpeg (${{ matrix.triple }})
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/${{ matrix.triple }}
+          key: ffmpeg-min-${{ matrix.triple }}-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg (${{ matrix.triple }})
+        run: bash scripts/build-minimal-ffmpeg.sh "${{ matrix.triple }}"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.arch }}
+          save-if: true
+
+      - name: Build PLC, PLS, PLR, PLD, PLH (Linux ${{ matrix.arch }})
+        env:
+          PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.arch }}" = "x86" ]; then
+            export PKG_CONFIG_ALLOW_CROSS=1
+            export PKG_CONFIG_PATH=/usr/lib/i386-linux-gnu/pkgconfig
+          elif [ "${{ matrix.arch }}" = "arm64" ]; then
+            export PKG_CONFIG_ALLOW_CROSS=1
+            export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+            export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+            export CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
+            export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+          fi
+
+          cargo build --release --target "${{ matrix.triple }}" \
+            -p philive-client \
+            -p philive-server \
+            -p philive-renderer \
+            -p philive-dashboard \
+            -p philive-hub
+
+          VER="${{ needs.meta.outputs.version }}"
+          ARCH="${{ matrix.arch }}"
+          TRIPLE="${{ matrix.triple }}"
+          mkdir -p release
+          cp "target/$TRIPLE/release/philive-client"    "release/PLC-${VER}-linux-${ARCH}"
+          cp "target/$TRIPLE/release/philive-server"    "release/PLS-${VER}-linux-${ARCH}"
+          cp "target/$TRIPLE/release/philive-renderer"  "release/PLR-${VER}-linux-${ARCH}"
+          cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-linux-${ARCH}"
+          cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-linux-${ARCH}"
+          chmod +x "release/"*"-linux-${ARCH}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            release/PLC-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
+            release/PLS-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
+            release/PLR-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
+            release/PLD-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
+            release/PLH-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
+  macos:
+    needs: meta
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            triple: aarch64-apple-darwin
+            min_macos: '11.0'
+          - arch: x86_64
+            triple: x86_64-apple-darwin
+            min_macos: '10.15'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust (${{ matrix.triple }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+
+      - name: Cache Minimal Static FFmpeg (${{ matrix.triple }})
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/${{ matrix.triple }}
+          key: ffmpeg-min-${{ matrix.triple }}-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg (${{ matrix.triple }})
+        run: bash scripts/build-minimal-ffmpeg.sh "${{ matrix.triple }}"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+          save-if: true
+
+      - name: Build PLS, PLR (with Syphon), PLD, PLH (macOS ${{ matrix.arch }})
+        env:
+          PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_macos }}
+        run: |
+          set -euo pipefail
+          cargo build --release --target "${{ matrix.triple }}" \
+            -p philive-server \
+            -p philive-renderer \
+            -p philive-dashboard \
+            -p philive-hub
+
+          VER="${{ needs.meta.outputs.version }}"
+          ARCH="${{ matrix.arch }}"
+          TRIPLE="${{ matrix.triple }}"
+          mkdir -p release
+          cp "target/$TRIPLE/release/philive-server"    "release/PLS-${VER}-macos-${ARCH}"
+          cp "target/$TRIPLE/release/philive-renderer"  "release/PLR-${VER}-macos-${ARCH}"
+          cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-macos-${ARCH}"
+          cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-macos-${ARCH}"
+          chmod +x "release/"*"-macos-${ARCH}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            release/PLS-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
+            release/PLR-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
+            release/PLD-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
+            release/PLH-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
           if-no-files-found: error
 
   android:
     needs: meta
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            triple: aarch64-linux-android
+            clang_prefix: aarch64-linux-android26
+            sysroot_triple: aarch64-linux-android
+          - abi: armeabi-v7a
+            triple: armv7-linux-androideabi
+            clang_prefix: armv7a-linux-androideabi26
+            sysroot_triple: arm-linux-androideabi
     steps:
       - uses: actions/checkout@v4
 
@@ -80,15 +312,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Rust (aarch64-linux-android)
+      - name: Setup Rust (${{ matrix.triple }})
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: android-arm64
-          save-if: true
+          targets: ${{ matrix.triple }}
 
       - name: Ensure Android SDK & NDK
         id: sdk
@@ -99,21 +326,49 @@ jobs:
           echo "sdk=$SDK" >> "$GITHUB_OUTPUT"
           echo "ndk=$NDK" >> "$GITHUB_OUTPUT"
 
-      - name: Build libphira.so (arm64-v8a)
+      - name: Cache Minimal Static FFmpeg (${{ matrix.triple }})
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/${{ matrix.triple }}
+          key: ffmpeg-min-${{ matrix.triple }}-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg (${{ matrix.triple }})
         env:
-          PHIRA_LIVE_VERSION: ${{ needs.meta.outputs.version }}
+          ANDROID_NDK_HOME: ${{ steps.sdk.outputs.ndk }}
+        run: bash scripts/build-minimal-ffmpeg.sh "${{ matrix.triple }}"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-${{ matrix.abi }}
+          save-if: true
+
+      - name: Build libphilive.so (${{ matrix.abi }})
+        env:
+          PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
           ANDROID_NDK: ${{ steps.sdk.outputs.ndk }}
           ANDROID_NDK_HOME: ${{ steps.sdk.outputs.ndk }}
-          CC_aarch64_linux_android: ${{ steps.sdk.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang
-          CXX_aarch64_linux_android: ${{ steps.sdk.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++
-          AR_aarch64_linux_android: ${{ steps.sdk.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ steps.sdk.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang
         run: |
-          cargo build --release --target aarch64-linux-android -p phira --lib
+          set -euo pipefail
+          BIN="${{ steps.sdk.outputs.ndk }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ "${{ matrix.abi }}" = "arm64-v8a" ]; then
+            export CC_aarch64_linux_android="$BIN/aarch64-linux-android26-clang"
+            export CXX_aarch64_linux_android="$BIN/aarch64-linux-android26-clang++"
+            export AR_aarch64_linux_android="$BIN/llvm-ar"
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android26-clang"
+          else
+            export CC_armv7_linux_androideabi="$BIN/armv7a-linux-androideabi26-clang"
+            export CXX_armv7_linux_androideabi="$BIN/armv7a-linux-androideabi26-clang++"
+            export AR_armv7_linux_androideabi="$BIN/llvm-ar"
+            export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$BIN/armv7a-linux-androideabi26-clang"
+          fi
+          cargo build --release --target "${{ matrix.triple }}" -p philive --lib
 
-      - name: Package PLC APK
+      - name: Package PLC APK (${{ matrix.abi }})
         env:
           VERSION: ${{ needs.meta.outputs.version }}
+          ABI: ${{ matrix.abi }}
+          TRIPLE: ${{ matrix.triple }}
+          SYSROOT_TRIPLE: ${{ matrix.sysroot_triple }}
           SDK: ${{ steps.sdk.outputs.sdk }}
           NDK: ${{ steps.sdk.outputs.ndk }}
         run: |
@@ -121,17 +376,20 @@ jobs:
           BT="$SDK/build-tools/35.0.0"
           JAR="$SDK/platforms/android-35/android.jar"
           PROJ="platforms/android"
-          OUT="$PROJ/build"
+          OUT="$PROJ/build-${ABI}"
           rm -rf "$OUT"
           mkdir -p "$OUT/res_flat" "$OUT/classes" "$OUT/dex" release
 
+          sed "s/android:versionName=\"[^\"]*\"/android:versionName=\"${VERSION}\"/" \
+            "$PROJ/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
+
           "$BT/aapt2" compile --dir "$PROJ/res" -o "$OUT/res_flat/res.zip"
-          "$BT/aapt2" link -I "$JAR" --manifest "$PROJ/AndroidManifest.xml" -R "$OUT/res_flat/res.zip" --java "$OUT/gen" -o "$OUT/base.apk"
+          "$BT/aapt2" link -I "$JAR" --manifest "$OUT/AndroidManifest.xml" -R "$OUT/res_flat/res.zip" --java "$OUT/gen" -o "$OUT/base.apk"
 
           javac --release 11 -classpath "$JAR" -d "$OUT/classes" \
             "$PROJ/src/moe/mivik/inputbox/InputBox.java" \
             "$PROJ/src/quad_native/QuadNative.java" \
-            "$PROJ/src/org/minisvc/phiralive/MainActivity.java"
+            "$PROJ/src/org/miniopensource/philive/client/MainActivity.java"
 
           CLASS_FILES=$(find "$OUT/classes" -name "*.class")
           "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex" $CLASS_FILES
@@ -139,15 +397,18 @@ jobs:
           cp "$OUT/base.apk" "$OUT/unaligned.apk"
           python3 - <<'PY'
           import os, zipfile
-          out = "platforms/android/build"
+          abi = os.environ["ABI"]
+          triple = os.environ["TRIPLE"]
+          sysroot_triple = os.environ["SYSROOT_TRIPLE"]
+          out = f"platforms/android/build-{abi}"
           ndk = os.environ["NDK"]
-          cxx = os.path.join(ndk, "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so")
-          so = "target/aarch64-linux-android/release/libphira.so"
+          cxx = os.path.join(ndk, f"toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/{sysroot_triple}/libc++_shared.so")
+          so = f"target/{triple}/release/libphilive.so"
           no_comp = {".ogg", ".png", ".jpg", ".jpeg", ".webp", ".ttf", ".otf"}
           with zipfile.ZipFile(os.path.join(out, "unaligned.apk"), "a") as zf:
               zf.write(os.path.join(out, "dex/classes.dex"), "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
-              zf.write(cxx, "lib/arm64-v8a/libc++_shared.so", compress_type=zipfile.ZIP_STORED)
-              zf.write(so, "lib/arm64-v8a/libphira.so", compress_type=zipfile.ZIP_STORED)
+              zf.write(cxx, f"lib/{abi}/libc++_shared.so", compress_type=zipfile.ZIP_STORED)
+              zf.write(so, f"lib/{abi}/libphilive.so", compress_type=zipfile.ZIP_STORED)
               for root, _, files in os.walk("assets"):
                   for f in files:
                       if f == "icon.ico" or f.endswith(".bak"):
@@ -160,23 +421,24 @@ jobs:
           PY
 
           "$BT/zipalign" -f -p 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
-          keytool -genkeypair -v -keystore "$OUT/debug.jks" -storepass phiralive -keypass phiralive \
-            -alias phiralive -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Phira Live, OU=MINIOpenSource, O=PhiraLive, L=CN, S=CN, C=CN"
-          "$BT/apksigner" sign --ks "$OUT/debug.jks" --ks-pass pass:phiralive --key-pass pass:phiralive \
-            --out "release/PLC-${VERSION}.apk" "$OUT/aligned.apk"
-          rm -f "release/PLC-${VERSION}.apk.idsig"
+          keytool -genkeypair -v -keystore "$OUT/debug.jks" -storepass philive -keypass philive \
+            -alias philive -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=PhiLive, OU=MINIOpenSource, O=PhiLive, L=CN, S=CN, C=CN"
+          OUT_APK="release/PLC-${VERSION}-android-${ABI}.apk"
+          "$BT/apksigner" sign --ks "$OUT/debug.jks" --ks-pass pass:philive --key-pass pass:philive \
+            --out "$OUT_APK" "$OUT/aligned.apk"
+          rm -f "${OUT_APK}.idsig"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: android-apk
-          path: release/PLC-${{ needs.meta.outputs.version }}.apk
+          name: android-${{ matrix.abi }}
+          path: release/PLC-${{ needs.meta.outputs.version }}-android-${{ matrix.abi }}.apk
           if-no-files-found: error
 
   ios:
     needs: meta
-    runs-on: macos-15-intel
-    timeout-minutes: 60
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -185,6 +447,15 @@ jobs:
         with:
           targets: aarch64-apple-ios
 
+      - name: Cache Minimal Static FFmpeg (aarch64-apple-ios)
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/aarch64-apple-ios
+          key: ffmpeg-min-aarch64-apple-ios-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg (aarch64-apple-ios)
+        run: bash scripts/build-minimal-ffmpeg.sh "aarch64-apple-ios"
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ios-arm64
@@ -192,10 +463,10 @@ jobs:
 
       - name: Build iOS arm64 binary
         env:
-          PHIRA_LIVE_VERSION: ${{ needs.meta.outputs.version }}
+          PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
           IPHONEOS_DEPLOYMENT_TARGET: '13.0'
         run: |
-          cargo build --release --target aarch64-apple-ios -p phira --bin phira-live-ios
+          cargo build --release --target aarch64-apple-ios -p philive --bin philive-ios
 
       - name: Package Unsigned PLC IPA
         env:
@@ -203,12 +474,12 @@ jobs:
         run: |
           set -euo pipefail
           STAGE="platforms/ios/build"
-          APP="$STAGE/Payload/PhiraLive.app"
+          APP="$STAGE/Payload/PhiLive.app"
           rm -rf "$STAGE"
           mkdir -p "$APP/assets" release
 
-          cp "target/aarch64-apple-ios/release/phira-live-ios" "$APP/PhiraLive"
-          chmod +x "$APP/PhiraLive"
+          cp "target/aarch64-apple-ios/release/philive-ios" "$APP/PhiLive"
+          chmod +x "$APP/PhiLive"
 
           cp "platforms/ios/Info.plist" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP/Info.plist"
@@ -232,20 +503,20 @@ jobs:
 
           rsync -a --exclude='icon.ico' --exclude='*.bak' assets/ "$APP/assets/"
 
-          IPA_OUT="$PWD/release/PLC-${VERSION}.ipa"
+          IPA_OUT="$PWD/release/PLC-${VERSION}-ios-arm64.ipa"
           (cd "$STAGE" && zip -qry "$IPA_OUT" Payload)
           ls -lh "$IPA_OUT"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-ipa
-          path: release/PLC-${{ needs.meta.outputs.version }}.ipa
+          name: ios-arm64
+          path: release/PLC-${{ needs.meta.outputs.version }}-ios-arm64.ipa
           if-no-files-found: error
 
   ohos:
     needs: meta
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -275,6 +546,15 @@ jobs:
         with:
           targets: aarch64-unknown-linux-ohos
 
+      - name: Cache Minimal Static FFmpeg (aarch64-unknown-linux-ohos)
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/aarch64-unknown-linux-ohos
+          key: ffmpeg-min-aarch64-unknown-linux-ohos-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg (aarch64-unknown-linux-ohos)
+        run: bash scripts/build-minimal-ffmpeg.sh "aarch64-unknown-linux-ohos"
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ohos-arm64
@@ -294,43 +574,77 @@ jobs:
             cargo install ohrs --locked
           fi
 
-      - name: Build libphira.so (HarmonyOS arm64)
+      - name: Build & Package 5 HarmonyOS HAPs (PLC, PLS, PLR, PLD, PLH)
         env:
-          PHIRA_LIVE_VERSION: ${{ needs.meta.outputs.version }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
+          DEVECO_SDK_HOME: ${{ env.HOS_SDK_HOME }}
           CMAKE: ${{ env.OHOS_NDK_HOME }}/native/build-tools/cmake/bin/cmake
           CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_ohos: ${{ env.OHOS_NDK_HOME }}/native/build/cmake/ohos.toolchain.cmake
           CMAKE_GENERATOR: Ninja
           CMAKE_MAKE_PROGRAM: ${{ env.OHOS_NDK_HOME }}/native/build-tools/cmake/bin/ninja
         run: |
-          cd apps/client-core
-          ohrs build --release --arch arm64
-
-      - name: Package Unsigned PLC HAP
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
-          DEVECO_SDK_HOME: ${{ env.HOS_SDK_HOME }}
-        run: |
           set -euo pipefail
+          REPO="$PWD"
           mkdir -p platforms/ohos/entry/libs/arm64-v8a platforms/ohos/entry/src/main/resources/resfile/assets release
-          cp apps/client-core/dist/arm64-v8a/libphira.so platforms/ohos/entry/libs/arm64-v8a/libphira.so
-          rsync -a --exclude='icon.ico' --exclude='*.bak' assets/ platforms/ohos/entry/src/main/resources/resfile/assets/
+          rsync -a --delete --exclude='icon.ico' --exclude='*.bak' assets/ platforms/ohos/entry/src/main/resources/resfile/assets/
 
-          cd platforms/ohos
-          ohpm config set registry https://ohpm.openharmony.cn/ohpm/
-          ohpm install --all
-          hvigorw assembleHap --mode module -p product=default --no-daemon --stacktrace
-          cp entry/build/default/outputs/default/entry-default-unsigned.hap "../../release/PLC-${VERSION}.hap"
-          ls -lh "../../release/PLC-${VERSION}.hap"
+          (cd platforms/ohos && ohpm config set registry https://ohpm.openharmony.cn/ohpm/ && ohpm install --all)
+
+          build_hap() {
+            local ROLE="$1"
+            local FEAT="$2"
+            local BUNDLE="$3"
+            local LABEL="$4"
+
+            (cd "$REPO/apps/client-core" && ohrs build --release --arch arm64 -- --no-default-features --features "$FEAT")
+            cp "$REPO/apps/client-core/dist/arm64-v8a/libphilive.so" "$REPO/platforms/ohos/entry/libs/arm64-v8a/libphilive.so"
+
+            python3 - "$REPO" "$VERSION" "$BUNDLE" "$LABEL" <<'PY'
+          import json, re, sys
+          repo, ver, bundle, label = sys.argv[1:5]
+          app_p = f"{repo}/platforms/ohos/AppScope/app.json5"
+          txt = open(app_p, "r", encoding="utf-8").read()
+          txt = re.sub(r"bundleName:\s*'[^']*'", f"bundleName: '{bundle}'", txt)
+          txt = re.sub(r"versionName:\s*'[^']*'", f"versionName: '{ver}'", txt)
+          open(app_p, "w", encoding="utf-8").write(txt)
+
+          app_str_p = f"{repo}/platforms/ohos/AppScope/resources/base/element/string.json"
+          open(app_str_p, "w", encoding="utf-8").write(json.dumps({"string": [{"name": "app_name", "value": label}]}, ensure_ascii=False, indent=2) + "\n")
+
+          ent_str_p = f"{repo}/platforms/ohos/entry/src/main/resources/base/element/string.json"
+          data = json.load(open(ent_str_p, "r", encoding="utf-8"))
+          for item in data.get("string", []):
+              if item.get("name") == "EntryAbility_label":
+                  item["value"] = label
+          open(ent_str_p, "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+          PY
+
+            (cd "$REPO/platforms/ohos" && hvigorw assembleHap --mode module -p product=default --no-daemon --stacktrace)
+            cp "$REPO/platforms/ohos/entry/build/default/outputs/default/entry-default-unsigned.hap" \
+               "$REPO/release/${ROLE}-${VERSION}-ohos-arm64.hap"
+          }
+
+          build_hap "PLC" "video,ohos-plc" "org.miniopensource.philive.client"    "PhiLive"
+          build_hap "PLS" "ohos-pls"       "org.miniopensource.philive.server"    "PhiLive Server"
+          build_hap "PLR" "video,ohos-plr" "org.miniopensource.philive.renderer"  "PhiLive Renderer"
+          build_hap "PLD" "video,ohos-pld" "org.miniopensource.philive.dashboard" "PhiLive Dashboard"
+          build_hap "PLH" "video,ohos-plh" "org.miniopensource.philive.hub"       "PhiLive Hub"
+          ls -lh release/*-ohos-arm64.hap
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ohos-hap
-          path: release/PLC-${{ needs.meta.outputs.version }}.hap
+          name: ohos-arm64
+          path: |
+            release/PLC-${{ needs.meta.outputs.version }}-ohos-arm64.hap
+            release/PLS-${{ needs.meta.outputs.version }}-ohos-arm64.hap
+            release/PLR-${{ needs.meta.outputs.version }}-ohos-arm64.hap
+            release/PLD-${{ needs.meta.outputs.version }}-ohos-arm64.hap
+            release/PLH-${{ needs.meta.outputs.version }}-ohos-arm64.hap
           if-no-files-found: error
 
   publish:
-    needs: [meta, windows, android, ios, ohos]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [meta, windows, linux, macos, android, ios, ohos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -340,10 +654,19 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: List Release Assets
-        run: ls -lh dist/
+      - name: Verify All 46 Release Assets
+        run: |
+          set -euo pipefail
+          ls -lh dist/
+          COUNT=$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')
+          echo "Total artifacts collected: $COUNT"
+          if [ "$COUNT" -ne 46 ]; then
+            echo "Expected 46 artifacts (10 PLC + 36 PLS/PLR/PLD/PLH), got $COUNT" >&2
+            exit 1
+          fi
 
       - name: Prepare Release Notes
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           VER: ${{ needs.meta.outputs.version }}
         run: |
@@ -357,21 +680,22 @@ jobs:
               if m:
                   notes = m.group(1).strip()
           with open("release_body.md", "w", encoding="utf-8") as out:
-              out.write(f"## 产物说明\n\n")
-              out.write(f"- `PLS-{ver}.exe`：Windows Server\n")
-              out.write(f"- `PLC-{ver}.exe`：Windows Client\n")
-              out.write(f"- `PLC-{ver}.apk`：Android (arm64)\n")
-              out.write(f"- `PLC-{ver}.hap`：HarmonyOS (arm64，未签名)\n")
-              out.write(f"- `PLC-{ver}.ipa`：iOS / iPadOS (arm64，未签名)\n")
+              out.write("## 产物说明\n\n")
+              out.write(f"- `PLC-{ver}-<platform>`：客户端（Windows `x86/x86_64/arm64`、Linux `x86/x86_64/arm64`、Android `arm64-v8a/armeabi-v7a`、iOS `arm64`、HarmonyOS `arm64`，共 10 个）\n")
+              out.write(f"- `PLS-{ver}-<platform>`：服务端（Windows `x86/x86_64/arm64`、Linux `x86/x86_64/arm64`、macOS `arm64/x86_64`、HarmonyOS `arm64`，共 9 个）\n")
+              out.write(f"- `PLR-{ver}-<platform>`：渲染器，2× SSAA 合成输出（同上 9 平台，共 9 个）\n")
+              out.write(f"- `PLD-{ver}-<platform>`：控制台，1× SSAA 界面与半像素实时预览（同上 9 平台，共 9 个）\n")
+              out.write(f"- `PLH-{ver}-<platform>`：一体化 Hub（内置 `PLS` + `PLR` 2× SSAA + `PLD`，同上 9 平台，共 9 个）\n")
               if notes:
                   out.write(f"\n## 更新内容\n\n{notes}\n")
           PY
 
       - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
-          name: Phira Live ${{ needs.meta.outputs.version }}
+          name: PhiLive ${{ needs.meta.outputs.version }}
           files: dist/*
           generate_release_notes: false
           body_path: release_body.md

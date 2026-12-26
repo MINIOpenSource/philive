@@ -487,6 +487,7 @@ impl GeneralList {
 
     pub fn touch(&mut self, touch: &Touch, t: f32) -> Result<Option<bool>> {
         let data = get_data_mut();
+        #[cfg(not(target_env = "ohos"))]
         let config = &mut data.config;
         if self.lang_btn.touch(touch, t) {
             return Ok(Some(false));
@@ -552,6 +553,7 @@ impl GeneralList {
         let rr = right_rect(w);
 
         let data = get_data();
+        #[cfg(not(target_env = "ohos"))]
         let config = &data.config;
         item! {
             let rt = render_title(ui, tl!("item-lang"), None);
@@ -930,7 +932,7 @@ impl ChartList {
 
 fn export_metadata() -> String {
     format!(
-        "Phira {}\nos={} arch={}\ntime={}\nexport=manual\n",
+        "PhiLive {}\nos={} arch={}\ntime={}\nexport=manual\n",
         env!("VERSION_STRING"),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -999,7 +1001,7 @@ impl DebugList {
 
     pub fn touch(&mut self, touch: &Touch, t: f32) -> Result<Option<bool>> {
         if self.export_logs_btn.touch(touch, t) {
-            let name = format!("phira-logs-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+            let name = format!("philive-logs-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S"));
             self.export_requested = request_export(name);
             self.export_deadline = t + EXPORT_PICKER_TIMEOUT;
             return Ok(Some(false));
@@ -1119,8 +1121,8 @@ mod tests {
         let mut tail = String::new();
         archive.by_name("log-tail.txt").unwrap().read_to_string(&mut tail).unwrap();
         assert!(tail.contains("latest diagnostic message"));
-        assert!(archive.by_name(&format!("phira.{}.log", today - chrono::Duration::days(6))).is_ok());
-        assert!(archive.by_name(&format!("phira.{}.log", today - chrono::Duration::days(7))).is_err());
+        assert!(archive.by_name(&format!("philive.{}.log", today - chrono::Duration::days(6))).is_ok());
+        assert!(archive.by_name(&format!("philive.{}.log", today - chrono::Duration::days(7))).is_err());
         let mut metadata = String::new();
         archive.by_name("crash.txt").unwrap().read_to_string(&mut metadata).unwrap();
         assert!(metadata.contains("export=manual"));
@@ -1145,7 +1147,7 @@ mod tests {
     fn manual_log_export_metadata_uses_the_injected_version_string() {
         let metadata = super::export_metadata();
 
-        assert!(metadata.starts_with(&format!("Phira {}\n", env!("VERSION_STRING"))));
+        assert!(metadata.starts_with(&format!("PhiLive {}\n", env!("VERSION_STRING"))));
         assert!(!metadata.contains("GIT_HASH"));
     }
 }

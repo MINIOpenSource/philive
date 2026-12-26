@@ -9,8 +9,8 @@ import {
 import { XComponentHolder } from "../utils/XComponentHolder";
 import { enterKiosk, exitKiosk } from "../utils/KioskUtils";
 import { common } from "@kit.AbilityKit";
-import { InputBoxRequest, InputBoxResponse } from "libphira.so";
-import { mediaquery } from "@kit.ArkUI";
+import { InputBoxRequest, InputBoxResponse } from "libphilive.so";
+import { display, mediaquery } from "@kit.ArkUI";
 import { BusinessError } from "@kit.BasicServicesKit";
 
 interface ShowInputWindowCommand {
@@ -59,7 +59,7 @@ struct Index {
   xComponentAttrs: XComponentAttrs = {
     id: "xcomponentId",
     type: XComponentType.SURFACE,
-    libraryname: "phira",
+    libraryname: "philive",
   };
   @State interceptorState: boolean = false;
   @State showInput: boolean = false;
@@ -230,6 +230,14 @@ struct Index {
         .onLoad((xComponentContext) => {
           const context: ESObject = xComponentContext;
           XComponentHolder.set(context);
+          try {
+            const disp = display.getDefaultDisplaySync();
+            if (disp && disp.densityPixels > 0 && typeof context.setDpiScale === "function") {
+              context.setDpiScale(disp.densityPixels);
+            }
+          } catch (e) {
+            console.warn("Failed to sync display DPI scale: " + JSON.stringify(e));
+          }
           context.registerInputboxCallback((request: InputBoxRequest) => {
             context.setInterceptorState(false);
             exitKiosk(this.context);

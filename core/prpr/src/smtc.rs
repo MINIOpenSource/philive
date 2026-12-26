@@ -1,7 +1,8 @@
-//! Windows System Media Transport Controls (SMTC) broadcaster for Phira Live.
+//! Windows System Media Transport Controls (SMTC) broadcaster for PhiLive.
 //! Broadcasts track title, composer/artist, level/album, cover art thumbnail,
 //! playback status (Playing/Paused/Stopped), and live playback timeline progress.
 
+#[cfg(not(target_os = "windows"))]
 use std::path::PathBuf;
 
 #[cfg(not(target_os = "windows"))]
@@ -63,7 +64,6 @@ mod imp {
             duration_sec: f64,
             paused: bool,
         },
-        Stop,
     }
 
     static TX: OnceCell<Sender<SmtcCmd>> = OnceCell::new();
@@ -79,7 +79,7 @@ mod imp {
                         return Some(disk);
                     }
                     if let Some(bytes) = crate::embedded_assets::read_asset(name) {
-                        let tmp = std::env::temp_dir().join(format!("phira_live_smtc_{name}"));
+                        let tmp = std::env::temp_dir().join(format!("philive_smtc_{name}"));
                         if std::fs::write(&tmp, &bytes).is_ok() {
                             return Some(tmp);
                         }
@@ -100,7 +100,7 @@ mod imp {
         TX.get_or_init(|| {
             let (tx, rx) = mpsc::channel::<SmtcCmd>();
             let _ = thread::Builder::new()
-                .name("phira-smtc".to_string())
+                .name("philive-smtc".to_string())
                 .spawn(move || {
                     unsafe {
                         let _ = RoInitialize(RO_INIT_MULTITHREADED);
@@ -119,6 +119,9 @@ mod imp {
                     let _ = smtc.SetIsPlayEnabled(true);
                     let _ = smtc.SetIsPauseEnabled(true);
                     let _ = smtc.SetIsStopEnabled(true);
+
+                    let mut cover_seq: u64 = 0;
+                    let mut last_temp_cover: Option<PathBuf> = None;
 
                     while let Ok(cmd) = rx.recv() {
                         match cmd {
@@ -140,7 +143,44 @@ mod imp {
                                         let _ = props.SetAlbumTitle(&HSTRING::from(&album));
                                     }
                                     if let Some(path) = cover_path {
-                                        if let Ok(abs) = std::fs::canonicalize(&path) {
+                                        // Retry briefly in case a newly transferred chart cover is still flushing to disk,
+                                        // then normalize to a fresh PNG in temp dir so WebP / mismatched extensions /
+                                        // Windows SMTC stale-path thumbnail cache never drop the cover!
+                                        let mut raw_bytes = None;
+                                        for attempt in 0..4 {
+                                            if let Ok(b) = std::fs::read(&path) {
+                                                if !b.is_empty() {
+                                                    raw_bytes = Some(b);
+                                                    break;
+                                                }
+                                            }
+                                            if attempt < 3 {
+                                                thread::sleep(std::time::Duration::from_millis(80));
+                                            }
+                                        }
+                                        let resolved_cover: Option<PathBuf> = raw_bytes
+                                            .and_then(|b| image::load_from_memory(&b).ok())
+                                            .and_then(|img| {
+                                                let thumb_img = if img.width() > 512 || img.height() > 512 {
+                                                    img.thumbnail(512, 512)
+                                                } else {
+                                                    img
+                                                };
+                                                cover_seq = cover_seq.wrapping_add(1);
+                                                let tmp_path = std::env::temp_dir()
+                                                    .join(format!("philive_smtc_cover_{cover_seq}.png"));
+                                                if thumb_img.save_with_format(&tmp_path, image::ImageFormat::Png).is_ok() {
+                                                    if let Some(old) = last_temp_cover.replace(tmp_path.clone()) {
+                                                        let _ = std::fs::remove_file(old);
+                                                    }
+                                                    Some(tmp_path)
+                                                } else {
+                                                    None
+                                                }
+                                            })
+                                            .or_else(|| std::fs::canonicalize(&path).ok());
+
+                                        if let Some(abs) = resolved_cover {
                                             let s = abs.to_string_lossy();
                                             let clean = s.strip_prefix(r"\\?\").unwrap_or(&s);
                                             if let Ok(op) = StorageFile::GetFileFromPathAsync(&HSTRING::from(clean)) {
@@ -190,10 +230,6 @@ mod imp {
                                     let _ = tl.SetPosition(secs_to_timespan(position_sec.clamp(0.0, dur_f)));
                                     let _ = smtc.UpdateTimelineProperties(&tl);
                                 }
-                            }
-                            SmtcCmd::Stop => {
-                                let _ = smtc.SetPlaybackStatus(MediaPlaybackStatus::Stopped);
-                                let _ = smtc.SetIsEnabled(false);
                             }
                         }
                     }
@@ -263,9 +299,9 @@ mod imp {
     pub fn set_placeholder(status: String) {
         let cover = default_cover_path();
         let _ = init_worker().send(SmtcCmd::SetTrack {
-            title: "Phira Live".to_string(),
+            title: "PhiLive".to_string(),
             artist: status,
-            album: "Phira Live".to_string(),
+            album: "PhiLive".to_string(),
             cover_path: cover,
             duration_sec: 1.0,
             paused: true,

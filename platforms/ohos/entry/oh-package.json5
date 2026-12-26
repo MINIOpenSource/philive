@@ -1,11 +1,11 @@
 {
   name: 'entry',
-  version: '1.0.0',
-  description: 'Phira main game',
+  version: '0.3.0',
+  description: 'PhiLive application module.',
   main: '',
-  author: 'ljlvink',
+  author: 'MINI OpenSource',
   license: 'GPL-3.0',
   dependencies: {
-    "libphira.so": 'file:src/main/rs/libphira',
+    "libphilive.so": 'file:src/main/rs/libphilive',
   },
 }

@@ -361,7 +361,7 @@ fn build_rpe_chart_json(total_notes: usize) -> String {
         ));
     }
     format!(
-        r#"{{"META":{{"RPEVersion":140,"name":"StabilityTest","id":"1001","song":"music.wav","background":"illust.png","composer":"PhiraLive","charter":"NetChaos","level":"IN Lv.15"}},"BPMList":[{{"bpm":120.0,"startTime":[0,0,1]}}],"judgeLineList":[{{"Name":"Main","notes":[{}]}}]"#,
+        r#"{{"META":{{"RPEVersion":140,"name":"StabilityTest","id":"1001","song":"music.wav","background":"illust.png","composer":"PhiLive","charter":"NetChaos","level":"IN Lv.15"}},"BPMList":[{{"bpm":120.0,"startTime":[0,0,1]}}],"judgeLineList":[{{"Name":"Main","notes":[{}]}}]"#,
         notes.join(",")
     ) + "}"
 }
@@ -383,8 +383,8 @@ fn create_synthetic_chart_dir(
         difficulty: 15.4,
         level: level.to_string(),
         charter: "MINI QA".to_string(),
-        composer: "Phira Live Audio".to_string(),
-        illustrator: "Phira Live Art".to_string(),
+        composer: "PhiLive Audio".to_string(),
+        illustrator: "PhiLive Art".to_string(),
         chart: "chart.json".to_string(),
         music: "music.wav".to_string(),
         illustration: "illust.png".to_string(),
@@ -432,7 +432,7 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
 #[test]
 fn run_full_weak_network_and_disconnect_stability_suite() {
     let sandbox = TempDir::new().expect("create temp sandbox");
-    std::env::set_var("PHIRA_LIVE_DATA_DIR", sandbox.path().join("appdata"));
+    std::env::set_var("PHILIVE_DATA_DIR", sandbox.path().join("appdata"));
 
     let host_addr = start_ephemeral_host_server().expect("start ephemeral host server");
     println!("[Toolchain] Ephemeral Mirror Host listening on {host_addr}");
@@ -769,6 +769,132 @@ fn run_full_weak_network_and_disconnect_stability_suite() {
     drop(proxy_3);
 
     // ------------------------------------------------------------------------
+    // SCENARIO 3B: Mid-Song Disconnect Immediate Pause & Post-Grace Mid-Song Reconnect Catch-Up
+    // ------------------------------------------------------------------------
+    println!("[Scenario 3B] Normal Mode: Mid-song disconnect pause + post-grace mid-song reconnect catch-up...");
+    let host_cache_9 = sandbox.path().join("host_cache_9");
+    reset_host_test_state(false, Some(host_cache_9));
+    set_normal_disconnect_grace_ms(450);
+
+    let (chart_dir_9, chart_info_9) = create_synthetic_chart_dir(
+        sandbox.path(),
+        "chart_s9",
+        "MidSong Recovery",
+        "IN Lv.14",
+        100,
+        2000,
+    );
+    let mid_proxy = NetChaosProxy::start(host_addr, ChaosProfile::clean_lan(), 0x999901);
+    let mid_client = HeadlessMirrorClient::spawn(
+        "mid-song-client",
+        "MidSongPlayer",
+        false,
+        mid_proxy.addr(),
+        sandbox.path().join("client_cache_9"),
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), || mid_client.is_connected()),
+        "Scenario 3B: mid_client failed to connect"
+    );
+
+    mid_client.notify_chart_launch(chart_dir_9, &chart_info_9, &Config::default());
+    assert!(
+        wait_until(Duration::from_secs(5), || take_pending_host_launch().is_some()),
+        "Scenario 3B: initial chart launch not received"
+    );
+    let _ = drain_test_host_events();
+
+    for idx in 0..10u32 {
+        let t = 10.0 + idx as f64 * 0.2;
+        mid_client.send_frame(
+            2,
+            t,
+            t,
+            false,
+            &[],
+            &[MirrorJudgeEvent::Judged {
+                time: t,
+                line_id: 0,
+                note_id: idx,
+                kind: 0,
+                diff: 0.004,
+            }],
+        );
+    }
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            prpr::mirror::export_normal_mid_song_catchup()
+                .map(|(hist, _)| hist.len() == 10)
+                .unwrap_or(false)
+        }),
+        "Scenario 3B: server did not record initial 10 judgements"
+    );
+    let _ = drain_test_host_events();
+
+    // Cut the link for > grace window (450ms):
+    // 1) Server must immediately emit a paused frame on disconnect.
+    // 2) After 450ms grace expiry, server must emit ChartEnd and clear active playback.
+    mid_proxy.set_blackout(true);
+    let mut saw_pause = false;
+    let mut saw_chart_end = false;
+    assert!(
+        wait_until(Duration::from_secs(4), || {
+            for ev in drain_test_host_events() {
+                match ev {
+                    GameSyncEvent::Frame { paused: true, .. } => saw_pause = true,
+                    GameSyncEvent::ChartEnd => saw_chart_end = true,
+                    _ => {}
+                }
+            }
+            saw_pause && saw_chart_end
+        }),
+        "Scenario 3B: expected immediate pause ({saw_pause}) and grace-expiry ChartEnd ({saw_chart_end})"
+    );
+    assert!(
+        prpr::mirror::export_normal_mid_song_catchup().is_none(),
+        "Scenario 3B: active session should be cleared after grace expiry"
+    );
+
+    // While PLC is still playing mid-song, emit 5 more judgements (note 10..15) during blackout.
+    for idx in 10..15u32 {
+        let t = 10.0 + idx as f64 * 0.2;
+        mid_client.send_frame(
+            2,
+            t,
+            t,
+            false,
+            &[],
+            &[MirrorJudgeEvent::Judged {
+                time: t,
+                line_id: 0,
+                note_id: idx,
+                kind: 0,
+                diff: -0.003,
+            }],
+        );
+    }
+
+    // Restore link: PLC reconnects to the now-idle PLS (resumed_active_chart == false):
+    // PLC must automatically re-upload the chart AND replay ALL 15 historical judgements!
+    mid_proxy.set_blackout(false);
+    assert!(
+        wait_until(Duration::from_secs(8), || take_pending_host_launch().is_some()),
+        "Scenario 3B: PLC did not auto re-upload active chart on mid-song reconnect"
+    );
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            prpr::mirror::export_normal_mid_song_catchup()
+                .map(|(hist, latest)| hist.len() == 15 && latest.is_some_and(|(p, tm, _, _)| p == 2 && tm >= 12.7))
+                .unwrap_or(false)
+        }),
+        "Scenario 3B: PLS did not catch up all 15 historical judgements + latest mid-song clock"
+    );
+    mid_client.shutdown();
+    drop(mid_proxy);
+    set_normal_disconnect_grace_ms(15_000);
+    println!("[Scenario 3B] PASS — Mid-song disconnect paused immediately, timed out cleanly, and mid-song reconnect caught up all 15 judgements!");
+
+    // ------------------------------------------------------------------------
     // SCENARIO 4: Mid-Upload Hard TCP Drop — Partial Cache Protection & Auto-Retry
     // ------------------------------------------------------------------------
     println!("[Scenario 4] Mid-transfer TCP drop: preventing corrupt .complete cache & verifying auto-retry...");
@@ -1100,19 +1226,19 @@ fn run_full_weak_network_and_disconnect_stability_suite() {
     drop(proxies_5);
 
     // ------------------------------------------------------------------------
-    // SCENARIO 6: Danmaku @PLR Queue Parsing & Auto-Dequeue Verification
+    // SCENARIO 6: Danmaku @PL Queue Parsing & Auto-Dequeue Verification
     // ------------------------------------------------------------------------
-    println!("[Scenario 6] Live event @PLR danmaku queue & auto-dequeue verification...");
+    println!("[Scenario 6] Live event @PL danmaku queue & auto-dequeue verification...");
     prpr::meta_window::clear_queue();
-    let r1 = prpr::meta_window::parse_plr_request("@PLR78617").expect("parse @PLR78617");
+    let r1 = prpr::meta_window::parse_plr_request("@PL78617").expect("parse @PL78617");
     assert_eq!(r1, ("#78617".to_string(), String::new()));
     prpr::meta_window::push_queue_item(r1.0, r1.1);
 
-    let r2 = prpr::meta_window::parse_plr_request("点歌 @PLR全速向光").expect("parse @PLR全速向光");
+    let r2 = prpr::meta_window::parse_plr_request("点歌 @PL全速向光").expect("parse @PL全速向光");
     assert_eq!(r2, (String::new(), "全速向光".to_string()));
     prpr::meta_window::push_queue_item(r2.0, r2.1);
 
-    let r3 = prpr::meta_window::parse_plr_request("@PLR99123+Ragnarok").expect("parse @PLR99123+Ragnarok");
+    let r3 = prpr::meta_window::parse_plr_request("@PL99123+Ragnarok").expect("parse @PL99123+Ragnarok");
     assert_eq!(r3, ("#99123".to_string(), "Ragnarok".to_string()));
     prpr::meta_window::push_queue_item(r3.0, r3.1);
 
@@ -1121,5 +1247,119 @@ fn run_full_weak_network_and_disconnect_stability_suite() {
     assert!(prpr::meta_window::remove_matching_queue_item(None, "全速向光"));
     assert!(prpr::meta_window::remove_matching_queue_item(Some(99123), "Ragnarok"));
     assert!(prpr::meta_window::list_queue_items().is_empty());
-    println!("[Scenario 6] PASS — All @PLR formats parsed, enqueued, and auto-dequeued cleanly!");
+    println!("[Scenario 6] PASS — All @PL formats parsed, enqueued, and auto-dequeued cleanly!");
+
+    // ------------------------------------------------------------------------
+    // SCENARIO 7: Decoupled PLS <-> PLR / PLD StudioBus Command & Snapshot Sync
+    // ------------------------------------------------------------------------
+    println!("[Scenario 7] Decoupled PLS <-> PLR StudioBus command & state sync verification...");
+    reset_host_test_state(false, None);
+    prpr::meta_window::clear_queue();
+    let bus_bind = prpr::studio_bus::start_studio_host_bus(0, false).expect("bind ephemeral StudioBus");
+    let bus_target = format!("127.0.0.1:{}", bus_bind.port());
+    prpr::studio_bus::start_studio_subscriber(prpr::mirror::StudioNodeRole::Renderer, Some(bus_target));
+
+    let sub_connected = wait_until(Duration::from_secs(5), || {
+        prpr::studio_bus::connected_pls_endpoint().is_some()
+            && prpr::studio_bus::connected_studio_counts().0 >= 1
+    });
+    assert!(sub_connected, "Scenario 7: StudioBus subscriber did not connect to PLS");
+    // Wait briefly for initial empty snapshot handshake to settle before sending command
+    thread::sleep(Duration::from_millis(180));
+
+    prpr::studio_bus::send_or_execute_studio_command(
+        prpr::studio_bus::StudioCommand::QueuePush {
+            tag: "#55100".to_string(),
+            title: "StudioBus Test Song".to_string(),
+        }
+    );
+    let cmd_applied = wait_until(Duration::from_secs(4), || {
+        prpr::meta_window::list_queue_items()
+            .iter()
+            .any(|(t, n)| t == "#55100" && n == "StudioBus Test Song")
+    });
+    assert!(cmd_applied, "Scenario 7: StudioCommand::QueuePush did not reach PLS over StudioBus");
+    prpr::meta_window::clear_queue();
+    prpr::mirror::set_studio_node_role(prpr::mirror::StudioNodeRole::Monolithic);
+    println!("[Scenario 7] PASS — PLS <-> PLR/PLD StudioBus synchronized commands & telemetry cleanly!");
+
+    // ------------------------------------------------------------------------
+    // SCENARIO 8: Server Authentication Infrastructure Enforcement (HMAC-SHA256)
+    // ------------------------------------------------------------------------
+    println!("[Scenario 8] Server auth enforcement: rejecting unauthenticated and accepting valid HMAC proof...");
+    prpr::auth::configure_runtime(prpr::auth::AuthConfig {
+        mode: prpr::auth::AuthMode::HmacSha256,
+        shared_secret: Some("philive-test-secret-030".to_string()),
+        ..Default::default()
+    });
+    assert!(prpr::auth::is_auth_enabled());
+
+    // 8a. Unauthenticated client must receive AuthRejected from PLS Mirror
+    {
+        let mut s = TcpStream::connect(host_addr).expect("connect for unauth test");
+        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+        let hello_no_auth = serde_json::json!({
+            "Hello": {
+                "device": "UnauthTester",
+                "screen_w": 1280,
+                "screen_h": 720,
+                "protocol_version": 2,
+                "client_id": "unauth-1",
+                "player_name": "NoAuth",
+                "tournament_mode": false
+            }
+        });
+        let raw = serde_json::to_vec(&hello_no_auth).unwrap();
+        prpr::mirror::write_frame_wire(&mut s, 1u8, &raw).expect("write unauth hello");
+        s.flush().unwrap();
+
+        let (tag, body) = prpr::mirror::read_frame_blocking_wire(&mut s, Duration::from_secs(3))
+            .expect("read AuthRejected frame");
+        assert_eq!(tag, 1u8);
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            text.contains("AuthRejected"),
+            "Scenario 8: expected AuthRejected, got {text}"
+        );
+    }
+
+    // 8b. Authenticated client with valid HMAC proof must receive HelloAck
+    {
+        let proof = prpr::auth::build_proof_with_credentials(
+            prpr::auth::AuthRole::Client,
+            "auth-ok-1",
+            Some("philive-test-secret-030"),
+            None,
+        )
+        .expect("build valid hmac proof");
+        let mut s = TcpStream::connect(host_addr).expect("connect for auth ok test");
+        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+        let hello_ok = serde_json::json!({
+            "Hello": {
+                "device": "AuthTester",
+                "screen_w": 1280,
+                "screen_h": 720,
+                "protocol_version": 2,
+                "client_id": "auth-ok-1",
+                "player_name": "AuthOK",
+                "tournament_mode": false,
+                "auth": proof
+            }
+        });
+        let raw = serde_json::to_vec(&hello_ok).unwrap();
+        prpr::mirror::write_frame_wire(&mut s, 1u8, &raw).expect("write auth hello");
+        s.flush().unwrap();
+
+        let (tag, body) = prpr::mirror::read_frame_blocking_wire(&mut s, Duration::from_secs(3))
+            .expect("read HelloAck frame");
+        assert_eq!(tag, 1u8);
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            text.contains("HelloAck"),
+            "Scenario 8: expected HelloAck, got {text}"
+        );
+    }
+
+    prpr::auth::configure_runtime(prpr::auth::AuthConfig::default());
+    println!("[Scenario 8] PASS — Server auth rejected unauthenticated peer and accepted valid HMAC-SHA256 proof!");
 }

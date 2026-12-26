@@ -26,11 +26,6 @@ impl<T: Tweenable> Anim<T> {
         }
     }
 
-    #[inline]
-    pub fn transiting(&self, t: f32) -> bool {
-        (self.start_time..self.end_time).contains(&t)
-    }
-
     pub fn now(&self, t: f32) -> T {
         T::tween(&self.from, &self.to, self.progress(t))
     }
@@ -58,10 +53,5 @@ impl<T: Tweenable> Anim<T> {
     #[inline]
     pub fn alter_to(&mut self, to: T) {
         self.to = to;
-    }
-
-    pub fn set(&mut self, value: T) {
-        self.from = value.clone();
-        self.to = value;
     }
 }

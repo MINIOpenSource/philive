@@ -215,7 +215,7 @@ fn decode_mono_pcm(path: &Path) -> (Vec<f32>, u32) {
 }
 
 fn asset_path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets").join(name)
 }
 
 #[test]

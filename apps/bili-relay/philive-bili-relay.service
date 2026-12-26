@@ -1,0 +1,23 @@
+[Unit]
+Description=PhiLive Bilibili Live Open Platform Signing Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/philive-bili-relay
+Restart=always
+RestartSec=3
+Environment=RELAY_BIND=127.0.0.1:29490
+Environment=ADMIN_BIND=127.0.0.1:29491
+# Optional: mirror structured logs to a file (stdout always logs to journald)
+# Environment=RELAY_LOG_FILE=/var/log/philive-bili-relay.log
+# Credentials are embedded at build time; uncomment below to override without rebuilding:
+# Environment=BILI_APP_ID=1800340330838
+# Environment=BILI_ACCESS_KEY_ID=...
+# Environment=BILI_ACCESS_KEY_SECRET=...
+# Optional: require X-PhiLive-Relay-Token header
+# Environment=RELAY_TOKEN=your_optional_token
+
+[Install]
+WantedBy=multi-user.target

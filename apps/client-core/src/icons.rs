@@ -31,7 +31,6 @@ pub struct Icons {
     pub plus: SafeTexture,
     pub select: SafeTexture,
     pub export: SafeTexture,
-    pub r#abstract: SafeTexture,
 }
 
 impl Icons {
@@ -64,7 +63,6 @@ impl Icons {
             plus: load_texture("plus.png").await?.into(),
             select: load_texture("select.png").await?.into(),
             export: load_texture("export.png").await?.into(),
-            r#abstract: load_texture("abstract.jpg").await?.into(),
         })
     }
 }

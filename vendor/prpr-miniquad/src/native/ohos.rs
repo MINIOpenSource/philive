@@ -1,5 +1,5 @@
 use crate::{
-    event::{EventHandler, KeyCode, TouchPhase},
+    event::{EventHandler, KeyCode, MouseButton, TouchPhase},
     native::egl::{self, LibEgl},
     native::NativeDisplay,
     GraphicsContext,
@@ -29,7 +29,7 @@ use napi_ohos::{
 };
 use std::{
     cell::RefCell,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     sync::mpsc,
     sync::OnceLock,
     thread,
@@ -44,6 +44,8 @@ const OPENGTX_DISABLE_FLAG_PATH: &str = "/data/storage/el2/base/disable_opengtx"
 static IS_2IN1_DEVICE: AtomicBool = AtomicBool::new(false);
 static OPENGTX_ENABLED: AtomicBool = AtomicBool::new(true);
 static INTERCEPTOR: AtomicUsize = AtomicUsize::new(0);
+static OHOS_DPI_SCALE_X100: AtomicU32 = AtomicU32::new(0);
+static MOUSE_LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 static VSYNC_SIGNAL: OnceLock<(std::sync::Mutex<u64>, std::sync::Condvar)> = OnceLock::new();
 static VSYNC_ACTIVE: AtomicBool = AtomicBool::new(false);
 static REQUEST_CALLBACK: OnceLock<
@@ -68,6 +70,24 @@ enum Message {
         x: f32,
         y: f32,
         time: u64,
+    },
+    MouseMotion {
+        x: f32,
+        y: f32,
+    },
+    MouseButtonDown {
+        button: MouseButton,
+        x: f32,
+        y: f32,
+    },
+    MouseButtonUp {
+        button: MouseButton,
+        x: f32,
+        y: f32,
+    },
+    MouseWheel {
+        x: f32,
+        y: f32,
     },
     Character {
         character: u32,
@@ -381,6 +401,34 @@ impl MainThreadState {
                     y,
                     time as f64 / 1000.,
                 );
+            }
+            Message::MouseMotion { x, y } => {
+                self.event_handler
+                    .mouse_motion_event(self.context.with_display(&mut self.display), x, y);
+            }
+            Message::MouseButtonDown { button, x, y } => {
+                self.event_handler
+                    .mouse_motion_event(self.context.with_display(&mut self.display), x, y);
+                self.event_handler.mouse_button_down_event(
+                    self.context.with_display(&mut self.display),
+                    button,
+                    x,
+                    y,
+                );
+            }
+            Message::MouseButtonUp { button, x, y } => {
+                self.event_handler
+                    .mouse_motion_event(self.context.with_display(&mut self.display), x, y);
+                self.event_handler.mouse_button_up_event(
+                    self.context.with_display(&mut self.display),
+                    button,
+                    x,
+                    y,
+                );
+            }
+            Message::MouseWheel { x, y } => {
+                self.event_handler
+                    .mouse_wheel_event(self.context.with_display(&mut self.display), x, y);
             }
 
             Message::Character { character } => {
@@ -743,7 +791,74 @@ where
     //    hilog_info!("Interceptor registration failed, using on_touch_event fallback.");
     //}
 
+    let _ = xcomponent.on_mouse_event(|_xcomponent, _win, data| {
+        if INTERCEPTOR.load(Ordering::Acquire) != 0 {
+            return Ok(());
+        }
+        let btn = match data.button {
+            ohos_xcomponent_binding::MouseButton::LeftButton => MouseButton::Left,
+            ohos_xcomponent_binding::MouseButton::RightButton => MouseButton::Right,
+            ohos_xcomponent_binding::MouseButton::MiddleButton => MouseButton::Middle,
+            _ => MouseButton::Unknown,
+        };
+        let ts_ms = (data.timestamp / 1_000_000).max(0) as u64;
+        match data.action {
+            ohos_xcomponent_binding::MouseAction::Move => {
+                send_message(Message::MouseMotion {
+                    x: data.x,
+                    y: data.y,
+                });
+                if MOUSE_LEFT_DOWN.load(Ordering::Relaxed) {
+                    send_message(Message::Touch {
+                        phase: TouchPhase::Moved,
+                        touch_id: 999,
+                        x: data.x,
+                        y: data.y,
+                        time: ts_ms,
+                    });
+                }
+            }
+            ohos_xcomponent_binding::MouseAction::Press => {
+                send_message(Message::MouseButtonDown {
+                    button: btn,
+                    x: data.x,
+                    y: data.y,
+                });
+                if btn == MouseButton::Left {
+                    MOUSE_LEFT_DOWN.store(true, Ordering::Relaxed);
+                    send_message(Message::Touch {
+                        phase: TouchPhase::Started,
+                        touch_id: 999,
+                        x: data.x,
+                        y: data.y,
+                        time: ts_ms,
+                    });
+                }
+            }
+            ohos_xcomponent_binding::MouseAction::Release => {
+                send_message(Message::MouseButtonUp {
+                    button: btn,
+                    x: data.x,
+                    y: data.y,
+                });
+                if btn == MouseButton::Left {
+                    MOUSE_LEFT_DOWN.store(false, Ordering::Relaxed);
+                    send_message(Message::Touch {
+                        phase: TouchPhase::Ended,
+                        touch_id: 999,
+                        x: data.x,
+                        y: data.y,
+                        time: ts_ms,
+                    });
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    });
+
     let _ = xcomponent.register_callback();
+    let _ = xcomponent.register_mouse_event_callback();
     let _ = xcomponent.on_frame_callback(|_, _, _| {
         VSYNC_ACTIVE.store(true, Ordering::Relaxed);
         if let Some((lock, cvar)) = VSYNC_SIGNAL.get() {
@@ -842,9 +957,29 @@ unsafe extern "C" fn mouse_event_callback(mouse_event: *const Input_MouseEvent) 
         let y = OH_Input_GetMouseEventDisplayY(mouse_event);
         let action_time = OH_Input_GetMouseEventActionTime(mouse_event);
         let phase = match action {
-            Input_MouseEventAction::MOUSE_ACTION_BUTTON_DOWN => TouchPhase::Started,
-            Input_MouseEventAction::MOUSE_ACTION_MOVE => TouchPhase::Moved,
-            Input_MouseEventAction::MOUSE_ACTION_BUTTON_UP => TouchPhase::Ended,
+            Input_MouseEventAction::MOUSE_ACTION_BUTTON_DOWN => {
+                send_message(Message::MouseButtonDown {
+                    button: MouseButton::Left,
+                    x: x as f32,
+                    y: y as f32,
+                });
+                TouchPhase::Started
+            }
+            Input_MouseEventAction::MOUSE_ACTION_MOVE => {
+                send_message(Message::MouseMotion {
+                    x: x as f32,
+                    y: y as f32,
+                });
+                TouchPhase::Moved
+            }
+            Input_MouseEventAction::MOUSE_ACTION_BUTTON_UP => {
+                send_message(Message::MouseButtonUp {
+                    button: MouseButton::Left,
+                    x: x as f32,
+                    y: y as f32,
+                });
+                TouchPhase::Ended
+            }
             _ => TouchPhase::Cancelled,
         };
         send_message(Message::Touch {
@@ -894,6 +1029,14 @@ pub fn call_request_callback(value: String) {
         }
     } else {
         hilog_error!("REQUEST_CALLBACK not initialized");
+    }
+}
+
+#[napi]
+pub fn set_dpi_scale(scale: f64) {
+    if scale.is_finite() && scale >= 0.5 {
+        let x100 = (scale.clamp(0.75, 4.0) * 100.0).round() as u32;
+        OHOS_DPI_SCALE_X100.store(x100, Ordering::Relaxed);
     }
 }
 

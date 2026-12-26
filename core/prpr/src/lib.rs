@@ -1,3 +1,6 @@
+pub mod auth;
+#[cfg(feature = "server")]
+pub mod bili_open;
 pub mod bin;
 #[cfg(feature = "server")]
 pub mod companion_ui;
@@ -37,10 +40,28 @@ pub mod judge;
 pub mod meta_window;
 #[cfg(not(feature = "server"))]
 pub mod meta_window {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct MetaFeedSnapshot {
+        pub revision: u64,
+        pub queue: Vec<(String, String)>,
+    }
+
     pub fn start_offscreen_worker() {}
     pub fn remove_matching_queue_item(_chart_id: Option<i32>, _chart_name: &str) -> bool {
         false
     }
+    pub fn feed_revision() -> u64 {
+        0
+    }
+    pub fn list_queue_items() -> Vec<(String, String)> {
+        Vec::new()
+    }
+    pub fn export_feed_snapshot() -> MetaFeedSnapshot {
+        MetaFeedSnapshot::default()
+    }
+    pub fn apply_feed_snapshot(_snap: MetaFeedSnapshot) {}
 }
 pub mod mirror;
 pub mod parse;
@@ -129,6 +150,14 @@ pub mod smtc {
 }
 #[cfg(feature = "server")]
 pub mod spout_out;
+#[cfg(feature = "server")]
+pub mod studio_bus;
+#[cfg(not(feature = "server"))]
+pub mod studio_bus {
+    pub fn notify_subscriber_chart_ready() {}
+}
+#[cfg(feature = "server")]
+pub mod syphon_macos;
 pub mod task;
 pub mod time;
 pub mod tournament;
@@ -169,7 +198,9 @@ pub mod track_window {
     }
     pub fn clear_active_chart() {}
     pub fn set_chart_cover(_path: Option<PathBuf>) {}
+    pub fn set_chart_cover_bytes(_bytes: Option<Vec<u8>>) {}
     pub fn set_preview_cover(_path: Option<PathBuf>) {}
+    pub fn set_preview_cover_bytes(_bytes: Option<Vec<u8>>) {}
     pub fn set_chart_notes(
         _name: String,
         _id: Option<i32>,
@@ -371,7 +402,7 @@ pub use scene::Main;
 
 pub fn build_conf() -> macroquad::window::Conf {
     macroquad::window::Conf {
-        window_title: "Phira Live".to_string(),
+        window_title: "PhiLive".to_string(),
         window_width: 1280,
         window_height: 720,
         window_resizable: true,

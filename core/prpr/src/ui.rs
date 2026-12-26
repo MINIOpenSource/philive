@@ -36,7 +36,6 @@ use crate::{
     judge::Judge,
     scene::{request_input, return_input, show_error, take_input},
 };
-use core::f32;
 use lyon::{
     lyon_tessellation::{
         BuffersBuilder, FillOptions, FillTessellator, FillVertex, FillVertexConstructor, StrokeOptions, StrokeTessellator, StrokeVertex,

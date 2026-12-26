@@ -1,19 +1,25 @@
 [package]
-name = "phira"
+name = "philive"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
+description = { workspace = true }
 
 [lib]
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [[bin]]
-name = "phira-live-ios"
+name = "philive-ios"
 path = "src/bin/ios.rs"
 
 [features]
-default = ["video"]
+default = ["video", "ohos-plc"]
 video = ["prpr/video"]
+ohos-plc = []
+ohos-pls = ["prpr/server"]
+ohos-plr = ["prpr/server"]
+ohos-pld = ["prpr/server"]
+ohos-plh = ["prpr/server"]
 chat = []
 aa = []
 hykb = []
@@ -63,9 +69,10 @@ reqwest = { workspace = true, default-features = false, features = [
     "charset",
     "http2",
     "system-proxy",
-    "rustls",
+    "rustls-no-provider",
     "query",
 ] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sanitize-filename = "0.6.0"
 semver = { version = "1.0.27", features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }

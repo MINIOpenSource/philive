@@ -124,6 +124,7 @@ impl Backend for CpalBackend {
         Ok(())
     }
 
+    #[allow(deprecated)]
     fn start(&mut self) -> Result<()> {
         let host = cpal::default_host();
         let device = self

@@ -160,7 +160,8 @@ impl crate::native::NativeDisplay for X11Display {
 }
 
 impl X11Display {
-    unsafe fn update_system_dpi(&mut self) {
+    unsafe fn update_system_dpi(&mut self, high_dpi: bool) {
+        let mut scale = 1.0f32;
         let rms = (self.libx11.XResourceManagerString)(self.display);
         if !rms.is_null() {
             let db = (self.libx11.XrmGetStringDatabase)(rms);
@@ -179,12 +180,31 @@ impl X11Display {
                 ) != 0
                 {
                     if !type_.is_null() && libc::strcmp(type_, b"String\x00".as_ptr() as _) == 0 {
-                        self.dpi_scale = libc::atof(value.addr as *const _) as f32 / 96.0;
+                        let v = libc::atof(value.addr as *const _) as f32 / 96.0;
+                        if v.is_finite() && v >= 0.5 {
+                            scale = v;
+                        }
                     }
                 }
                 (self.libx11.XrmDestroyDatabase)(db);
             }
-        };
+        }
+        if (scale - 1.0).abs() < 0.01 {
+            for key in ["GDK_SCALE", "QT_SCALE_FACTOR"] {
+                if let Ok(raw) = std::env::var(key) {
+                    if let Ok(v) = raw.trim().parse::<f32>() {
+                        if v.is_finite() && v >= 0.75 {
+                            scale = v;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        scale = scale.clamp(0.75, 4.0);
+        self.dpi_scale = scale;
+        self.data.high_dpi = high_dpi;
+        self.data.dpi_scale = if high_dpi { scale } else { 1.0 };
     }
 
     unsafe fn grab_error_handler(&mut self) {
@@ -255,13 +275,21 @@ impl X11Display {
             | PropertyChangeMask;
         self.grab_error_handler();
 
+        let scale = if conf.high_dpi && !conf.fullscreen {
+            self.dpi_scale.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
+        let win_w = ((conf.window_width as f32) * scale).round() as i32;
+        let win_h = ((conf.window_height as f32) * scale).round() as i32;
+
         let window = (self.libx11.XCreateWindow)(
             self.display,
             self.root,
             0 as libc::c_int,
             0 as libc::c_int,
-            conf.window_width as _,
-            conf.window_height as _,
+            win_w as _,
+            win_h as _,
             0 as libc::c_int as libc::c_uint,
             depth,
             InputOutput as libc::c_uint,
@@ -286,22 +314,164 @@ impl X11Display {
             protocols.as_mut_ptr(),
             1 as libc::c_int,
         );
-        let mut hints = (self.libx11.XAllocSizeHints)();
+        let hints = (self.libx11.XAllocSizeHints)();
         (*hints).flags |= PWinGravity;
         if conf.window_resizable == false {
             (*hints).flags |= PMinSize | PMaxSize;
-            (*hints).min_width = conf.window_width;
-            (*hints).min_height = conf.window_height;
-            (*hints).max_width = conf.window_width;
-            (*hints).max_height = conf.window_height;
+            (*hints).min_width = win_w;
+            (*hints).min_height = win_h;
+            (*hints).max_width = win_w;
+            (*hints).max_height = win_h;
+        } else if crate::native::custom_chrome::is_enabled() {
+            let (mw, mh) = crate::native::custom_chrome::min_size();
+            (*hints).flags |= PMinSize;
+            (*hints).min_width = ((mw as f32) * scale).round() as i32;
+            (*hints).min_height = ((mh as f32) * scale).round() as i32;
         }
         (*hints).win_gravity = StaticGravity;
         (self.libx11.XSetWMNormalHints)(self.display, window, hints);
         (self.libx11.XFree)(hints as *mut libc::c_void);
 
+        if crate::native::custom_chrome::is_enabled() && !conf.fullscreen {
+            #[repr(C)]
+            struct MotifWmHints {
+                flags: libc::c_ulong,
+                functions: libc::c_ulong,
+                decorations: libc::c_ulong,
+                input_mode: libc::c_long,
+                status: libc::c_ulong,
+            }
+            let motif_atom = (self.libx11.XInternAtom)(
+                self.display,
+                b"_MOTIF_WM_HINTS\x00".as_ptr() as *const libc::c_char,
+                0,
+            );
+            if motif_atom != 0 {
+                let mhints = MotifWmHints {
+                    flags: 2, // MWM_HINTS_DECORATIONS
+                    functions: 0,
+                    decorations: 0,
+                    input_mode: 0,
+                    status: 0,
+                };
+                (self.libx11.XChangeProperty)(
+                    self.display,
+                    window,
+                    motif_atom,
+                    motif_atom,
+                    32,
+                    PropModeReplace,
+                    &mhints as *const MotifWmHints as *const libc::c_uchar,
+                    5,
+                );
+            }
+        }
+
         self.update_window_title(window, &conf.window_title);
 
         window
+    }
+
+    unsafe fn start_wm_drag(&mut self, x_root: libc::c_long, y_root: libc::c_long) {
+        let move_resize = (self.libx11.XInternAtom)(
+            self.display,
+            b"_NET_WM_MOVERESIZE\x00".as_ptr() as *const libc::c_char,
+            0,
+        );
+        if move_resize == 0 {
+            return;
+        }
+        (self.libx11.XUngrabPointer)(self.display, 0);
+        let mut xev: _XEvent = std::mem::zeroed();
+        xev.xclient.type_0 = 33; // ClientMessage
+        xev.xclient.window = self.window;
+        xev.xclient.message_type = move_resize;
+        xev.xclient.format = 32;
+        xev.xclient.data.l[0] = x_root;
+        xev.xclient.data.l[1] = y_root;
+        xev.xclient.data.l[2] = 8; // _NET_WM_MOVERESIZE_MOVE
+        xev.xclient.data.l[3] = 1; // Button1
+        xev.xclient.data.l[4] = 1; // source indication: normal app
+        (self.libx11.XSendEvent)(
+            self.display,
+            self.root,
+            0,
+            SubstructureRedirectMask | SubstructureNotifyMask,
+            &mut xev,
+        );
+        (self.libx11.XFlush)(self.display);
+    }
+
+    unsafe fn poll_custom_chrome_actions(&mut self) {
+        match crate::native::custom_chrome::take_pending_action() {
+            1 => {
+                // Minimize via ICCCM WM_CHANGE_STATE (IconicState = 3)
+                let wm_change = (self.libx11.XInternAtom)(
+                    self.display,
+                    b"WM_CHANGE_STATE\x00".as_ptr() as *const libc::c_char,
+                    0,
+                );
+                if wm_change != 0 {
+                    let mut xev: _XEvent = std::mem::zeroed();
+                    xev.xclient.type_0 = 33;
+                    xev.xclient.window = self.window;
+                    xev.xclient.message_type = wm_change;
+                    xev.xclient.format = 32;
+                    xev.xclient.data.l[0] = 3; // IconicState
+                    (self.libx11.XSendEvent)(
+                        self.display,
+                        self.root,
+                        0,
+                        SubstructureRedirectMask | SubstructureNotifyMask,
+                        &mut xev,
+                    );
+                    (self.libx11.XFlush)(self.display);
+                }
+            }
+            2 => {
+                // Toggle maximize via EWMH _NET_WM_STATE
+                let wm_state = (self.libx11.XInternAtom)(
+                    self.display,
+                    b"_NET_WM_STATE\x00".as_ptr() as *const libc::c_char,
+                    0,
+                );
+                let max_h = (self.libx11.XInternAtom)(
+                    self.display,
+                    b"_NET_WM_STATE_MAXIMIZED_HORZ\x00".as_ptr() as *const libc::c_char,
+                    0,
+                );
+                let max_v = (self.libx11.XInternAtom)(
+                    self.display,
+                    b"_NET_WM_STATE_MAXIMIZED_VERT\x00".as_ptr() as *const libc::c_char,
+                    0,
+                );
+                if wm_state != 0 && max_h != 0 && max_v != 0 {
+                    let next = !crate::native::custom_chrome::is_maximized();
+                    crate::native::custom_chrome::set_maximized_state(next);
+                    let mut xev: _XEvent = std::mem::zeroed();
+                    xev.xclient.type_0 = 33;
+                    xev.xclient.window = self.window;
+                    xev.xclient.message_type = wm_state;
+                    xev.xclient.format = 32;
+                    xev.xclient.data.l[0] = 2; // _NET_WM_STATE_TOGGLE
+                    xev.xclient.data.l[1] = max_h as libc::c_long;
+                    xev.xclient.data.l[2] = max_v as libc::c_long;
+                    xev.xclient.data.l[3] = 1;
+                    (self.libx11.XSendEvent)(
+                        self.display,
+                        self.root,
+                        0,
+                        SubstructureRedirectMask | SubstructureNotifyMask,
+                        &mut xev,
+                    );
+                    (self.libx11.XFlush)(self.display);
+                }
+            }
+            3 => {
+                self.data.quit_ordered = true;
+            }
+            _ => {}
+        }
     }
 
     unsafe fn show_window(&mut self, window: Window) {
@@ -379,7 +549,7 @@ impl X11Display {
             display: self.display,
             format: 32,
             data: ClientMessageData {
-                l: std::mem::transmute::<[isize; 5], [i64; 5]>(data),
+                l: std::mem::transmute::<[isize; 5], [std::os::raw::c_long; 5]>(data),
             },
         };
 
@@ -486,6 +656,23 @@ impl X11Display {
                 let x = (*event).xmotion.x as libc::c_float;
                 let y = (*event).xmotion.y as libc::c_float;
 
+                if btn == crate::event::MouseButton::Left
+                    && crate::native::custom_chrome::is_enabled()
+                {
+                    let (tb_h, cap_w) = crate::native::custom_chrome::metrics();
+                    if tb_h > 0
+                        && (y as i32) >= 0
+                        && (y as i32) < tb_h
+                        && (x as i32) < (self.data.screen_width - cap_w)
+                    {
+                        self.start_wm_drag(
+                            (*event).xbutton.x_root as libc::c_long,
+                            (*event).xbutton.y_root as libc::c_long,
+                        );
+                        return;
+                    }
+                }
+
                 if btn != crate::event::MouseButton::Unknown {
                     event_handler.mouse_button_down_event(
                         context.with_display(&mut *self),
@@ -531,6 +718,23 @@ impl X11Display {
                 let btn = self.translate_mouse_button((*event).xbutton.button as _);
                 let x = (*event).xmotion.x as libc::c_float;
                 let y = (*event).xmotion.y as libc::c_float;
+
+                if btn == crate::event::MouseButton::Left
+                    && crate::native::custom_chrome::is_enabled()
+                {
+                    let (tb_h, cap_w) = crate::native::custom_chrome::metrics();
+                    if tb_h > 0
+                        && (y as i32) >= 0
+                        && (y as i32) < tb_h
+                        && (x as i32) < (self.data.screen_width - cap_w)
+                    {
+                        self.start_wm_drag(
+                            (*event).xbutton.x_root as libc::c_long,
+                            (*event).xbutton.y_root as libc::c_long,
+                        );
+                        return;
+                    }
+                }
 
                 if btn != crate::event::MouseButton::Unknown {
                     event_handler.mouse_button_up_event(
@@ -718,6 +922,7 @@ where
 
         data.update(context.with_display(&mut display));
         data.draw(context.with_display(&mut display));
+        display.poll_custom_chrome_actions();
 
         glx.swap_buffers(&mut display, glx_window);
 
@@ -806,6 +1011,7 @@ where
 
         data.update(context.with_display(&mut display));
         data.draw(context.with_display(&mut display));
+        display.poll_custom_chrome_actions();
 
         (egl_lib.eglSwapBuffers.unwrap())(egl_display, egl_surface);
         (display.libx11.XFlush)(display.display);
@@ -869,7 +1075,7 @@ where
             cursor_cache: HashMap::new(),
             data: Default::default(),
         };
-        display.update_system_dpi();
+        display.update_system_dpi(conf.high_dpi);
 
         match conf.platform.linux_x11_gl {
             crate::conf::LinuxX11Gl::GLXOnly => {

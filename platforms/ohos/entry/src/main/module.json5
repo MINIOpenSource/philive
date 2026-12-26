@@ -46,7 +46,7 @@
         startWindowBackground: '$color:start_window_background',
         exported: true,
         orientation: 'auto_rotation_landscape',
-        supportWindowMode: ['fullscreen', 'split'],
+        supportWindowMode: ['fullscreen', 'split', 'floating'],
         skills: [
           {
             entities: ['entity.system.home'],

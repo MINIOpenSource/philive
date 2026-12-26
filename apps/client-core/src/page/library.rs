@@ -55,6 +55,7 @@ thread_local! {
 const PAGE_NUM: u64 = 28;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 enum ChartListType {
     Local,
     Ranked,
@@ -1090,7 +1091,7 @@ impl Page for LibraryPage {
                         Dialog::simple(tl!("multi-export-no-file", "charts" => non_existent.join(", "))).show();
                     } else {
                         self.export_paths = Some(paths);
-                        request_export(format!("phira-export-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+                        request_export(format!("philive-export-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S")));
                     }
                 }
                 "multi-create-fav" => {
@@ -1390,7 +1391,6 @@ impl Page for LibraryPage {
         self.check_fav_page(s);
 
         let t = s.t;
-        let rt = s.rt;
         let mut r = ui.content_rect();
         let full_left = -0.94;
         r.w = r.right() - full_left;

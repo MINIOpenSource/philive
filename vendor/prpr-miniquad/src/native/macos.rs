@@ -370,6 +370,19 @@ pub fn define_cocoa_view_class() -> *const Class {
         }
     }
     extern "C" fn mouse_down(this: &Object, _sel: Sel, event: ObjcId) {
+        if crate::native::custom_chrome::is_enabled() {
+            let payload = get_window_payload(this);
+            unsafe {
+                let point: NSPoint = msg_send!(event, locationInWindow);
+                let (px, py) = payload.display.transform_mouse_point(&point);
+                let (tb_h, _) = crate::native::custom_chrome::metrics();
+                let traffic_lights_w = (76.0 * payload.display.data.dpi_scale).round();
+                if tb_h > 0 && py >= 0.0 && (py as i32) < tb_h && px >= traffic_lights_w {
+                    let () = msg_send![payload.display.window, performWindowDragWithEvent: event];
+                    return;
+                }
+            }
+        }
         fire_mouse_event(this, event, true, MouseButton::Left);
     }
     extern "C" fn mouse_up(this: &Object, _sel: Sel, event: ObjcId) {
@@ -606,11 +619,15 @@ where
     ];
     let () = msg_send![ns_app, activateIgnoringOtherApps: YES];
 
-    let window_masks = NSWindowStyleMask::NSTitledWindowMask as u64
+    let mut window_masks = NSWindowStyleMask::NSTitledWindowMask as u64
         | NSWindowStyleMask::NSClosableWindowMask as u64
         | NSWindowStyleMask::NSMiniaturizableWindowMask as u64
         | NSWindowStyleMask::NSResizableWindowMask as u64;
-    //| NSWindowStyleMask::NSFullSizeContentViewWindowMask as u64;
+    if crate::native::custom_chrome::is_enabled() {
+        // NSWindowStyleMaskFullSizeContentView (1 << 15): keeps native macOS traffic lights
+        // and modern macOS (Sonoma/Sequoia/Tahoe) large continuous window corner radius.
+        window_masks |= 1u64 << 15;
+    }
 
     let window_frame = NSRect {
         origin: NSPoint { x: 0., y: 0. },
@@ -629,6 +646,22 @@ where
         defer: NO
     ];
     assert!(!window.is_null());
+
+    if crate::native::custom_chrome::is_enabled() {
+        let () = msg_send![window, setTitlebarAppearsTransparent: YES];
+        let () = msg_send![window, setTitleVisibility: 1i64]; // NSWindowTitleHidden
+        let () = msg_send![window, setMovableByWindowBackground: NO];
+        let has_sep: BOOL = msg_send![window, respondsToSelector: sel!(setTitlebarSeparatorStyle:)];
+        if has_sep == YES {
+            let () = msg_send![window, setTitlebarSeparatorStyle: 0i64]; // NSTitlebarSeparatorStyleNone
+        }
+        let (mw, mh) = crate::native::custom_chrome::min_size();
+        let min_sz = NSSize {
+            width: mw as f64,
+            height: mh as f64,
+        };
+        let () = msg_send![window, setContentMinSize: min_sz];
+    }
 
     let window_delegate_class = define_cocoa_window_delegate();
     let window_delegate: ObjcId = msg_send![window_delegate_class, new];

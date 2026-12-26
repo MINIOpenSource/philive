@@ -1,10 +1,9 @@
-//! Zero-copy Windows Spout2 GPU compositor & transmitter for Phira Live:
-//! - Composites offscreen 2x-SSAA PL (2348x1760), PLT (3072x400), and PLM (724x1760)
-//!   on the GPU into a unified 3072x2160 broadcast canvas (`"PhiraLive"`).
-//! - Optionally switches live to 3 independent Spout2 senders (`"PhiraLive-PL"`,
-//!   `"PhiraLive-PLT"`, `"PhiraLive-PLM"`).
-//! - Uses Direct3D 11 DXGI shared `B8G8R8A8_UNORM` textures + `WGL_NV_DX_interop2`
-//!   for zero-CPU-readback sharing directly into OBS (`obs-spout2-plugin`).
+//! Cross-platform GPU broadcast compositor & transmitter for PhiLive (`PLR` & `PLD`):
+//! - Composites offscreen PLG (2304x1760), PLT (3072x400), and PLM (768x1760)
+//!   on the GPU into a unified broadcast canvas (`"PhiLive"`).
+//! - Supports dual profiles:
+//!   * `Broadcast2xSsaa` (`PLR`): 3072x2160 @ 2x SSAA + external output (Windows Spout2 / macOS Syphon / Window)
+//!   * `HalfPixel1xSsaa` (`PLD`): 2176x1528 (~50% pixel count) @ 1x SSAA for embedded director preview
 
 use macroquad::prelude::*;
 use once_cell::sync::OnceCell;
@@ -19,18 +18,71 @@ const SPOUT_FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667); // 60.0
 
 pub const COMP_W: u32 = 3072;
 pub const COMP_H: u32 = 2160;
-pub const PL_W: u32 = 2304;
-pub const PL_H: u32 = 1760;
+pub const PLG_W: u32 = 2304;
+pub const PLG_H: u32 = 1760;
 pub const PLT_W: u32 = 3072;
 pub const PLT_H: u32 = 400;
 pub const PLM_W: u32 = 768;
 pub const PLM_H: u32 = 1760;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RenderProfile {
+    /// `PLR`: Full 3072x2160 canvas, 2x SSAA across PLG/PLT/PLM, external Spout2/Syphon/Window output
+    Broadcast2xSsaa,
+    /// `PLD`: Half total pixel count (2176x1528 = 50.1% of 3072x2160), 1x SSAA, embedded preview only
+    HalfPixel1xSsaa,
+}
+
+impl RenderProfile {
+    pub const fn comp_size(self) -> (u32, u32) {
+        match self {
+            Self::Broadcast2xSsaa => (3072, 2160),
+            Self::HalfPixel1xSsaa => (2176, 1528),
+        }
+    }
+
+    pub const fn plt_size(self) -> (u32, u32) {
+        match self {
+            Self::Broadcast2xSsaa => (3072, 400),
+            Self::HalfPixel1xSsaa => (2176, 284),
+        }
+    }
+
+    pub const fn plm_size(self) -> (u32, u32) {
+        match self {
+            Self::Broadcast2xSsaa => (768, 1760),
+            Self::HalfPixel1xSsaa => (544, 1244),
+        }
+    }
+
+    pub const fn plg_logical_size(self) -> (u32, u32) {
+        match self {
+            Self::Broadcast2xSsaa => (2304, 1760),
+            Self::HalfPixel1xSsaa => (1632, 1244),
+        }
+    }
+
+    pub const fn plg_render_size(self) -> (u32, u32) {
+        match self {
+            Self::Broadcast2xSsaa => (2304 * 2, 1760 * 2),
+            Self::HalfPixel1xSsaa => (1632, 1244),
+        }
+    }
+
+    pub const fn ssaa_2x(self) -> bool {
+        matches!(self, Self::Broadcast2xSsaa)
+    }
+
+    pub const fn publish_external(self) -> bool {
+        matches!(self, Self::Broadcast2xSsaa)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SpoutTopology {
-    /// Pre-composited single 3072x2160 Spout2 stream `"PhiraLive"` (Recommended default)
+    /// Pre-composited single 3072x2160 Spout2 stream `"PhiLive"` (Recommended default)
     Composite = 0,
-    /// 3 separate Spout2 streams: `"PhiraLive-PL"`, `"PhiraLive-PLT"`, `"PhiraLive-PLM"`
+    /// 3 separate Spout2 streams: `"PhiLive-PLG"`, `"PhiLive-PLT"`, `"PhiLive-PLM"`
     SplitThree = 1,
 }
 
@@ -63,7 +115,7 @@ pub fn ensure_spout_clock_started() {
         return;
     }
     let _ = std::thread::Builder::new()
-        .name("phira-spout-60fps-clock".to_string())
+        .name("philive-spout-60fps-clock".to_string())
         .spawn(|| {
             #[cfg(windows)]
             {
@@ -121,7 +173,7 @@ pub fn get_status_label() -> String {
     STATUS_TEXT
         .get()
         .and_then(|c| c.lock().ok().map(|g| g.clone()))
-        .unwrap_or_else(|| "Spout2 初始化中...".to_string())
+        .unwrap_or_else(|| "PLR 合成器就绪".to_string())
 }
 
 fn set_status_label(s: impl Into<String>) {
@@ -131,22 +183,184 @@ fn set_status_label(s: impl Into<String>) {
     }
 }
 
-#[cfg(not(windows))]
-pub struct BroadcastCompositor;
+pub fn configure_workers_for_profile(profile: RenderProfile) {
+    let (plt_w, plt_h) = profile.plt_size();
+    let (plm_w, plm_h) = profile.plm_size();
+    let ssaa = profile.ssaa_2x();
+    crate::track_window::configure_render_profile(plt_w, plt_h, ssaa);
+    crate::meta_window::configure_render_profile(plm_w, plm_h, ssaa);
+}
 
 #[cfg(not(windows))]
-impl BroadcastCompositor {
-    pub fn new() -> Self {
-        ensure_spout_clock_started();
-        Self
+mod portable_compositor {
+    use super::*;
+
+    pub struct BroadcastCompositor {
+        profile: RenderProfile,
+        comp_rt: RenderTarget,
+        plt_tex: Texture2D,
+        last_plt_seq: u64,
+        plm_tex: Texture2D,
+        last_plm_seq: u64,
+        syphon: Option<crate::syphon_macos::SyphonPublisher>,
+        fps_win_start: Instant,
+        fps_win_frames: u32,
     }
-    pub fn preview_texture(&self) -> Option<Texture2D> {
-        None
-    }
-    pub fn composite_and_publish(&mut self, pl_ssaa_tex: Texture2D) -> Texture2D {
-        pl_ssaa_tex
+
+    impl BroadcastCompositor {
+        pub fn new() -> Self {
+            Self::with_profile(RenderProfile::Broadcast2xSsaa)
+        }
+
+        pub fn with_profile(profile: RenderProfile) -> Self {
+            ensure_spout_clock_started();
+            configure_workers_for_profile(profile);
+            let (cw, ch) = profile.comp_size();
+            let (tw, th) = profile.plt_size();
+            let (mw, mh) = profile.plm_size();
+
+            let comp_rt = render_target(cw, ch);
+            comp_rt.texture.set_filter(FilterMode::Linear);
+
+            let plt_blank = vec![10u8; (tw * th * 4) as usize];
+            let plt_tex = Texture2D::from_rgba8(tw as u16, th as u16, &plt_blank);
+            plt_tex.set_filter(FilterMode::Linear);
+
+            let plm_blank = vec![10u8; (mw * mh * 4) as usize];
+            let plm_tex = Texture2D::from_rgba8(mw as u16, mh as u16, &plm_blank);
+            plm_tex.set_filter(FilterMode::Linear);
+
+            let syphon = if profile.publish_external() {
+                let s = crate::syphon_macos::SyphonPublisher::new("PhiLive", cw, ch);
+                if s.is_some() {
+                    SPOUT_READY.store(true, Ordering::Relaxed);
+                    INTEROP_ACTIVE.store(true, Ordering::Relaxed);
+                    set_status_label(format!("Syphon · PhiLive ({cw}×{ch})"));
+                } else {
+                    SPOUT_READY.store(true, Ordering::Relaxed);
+                    INTEROP_ACTIVE.store(false, Ordering::Relaxed);
+                    set_status_label(format!("Window Output · {cw}×{ch} · 2× SSAA"));
+                }
+                s
+            } else {
+                SPOUT_READY.store(true, Ordering::Relaxed);
+                INTEROP_ACTIVE.store(false, Ordering::Relaxed);
+                set_status_label(format!("PLD Preview · {cw}×{ch} · 1× SSAA"));
+                None
+            };
+
+            Self {
+                profile,
+                comp_rt,
+                plt_tex,
+                last_plt_seq: 0,
+                plm_tex,
+                last_plm_seq: 0,
+                syphon,
+                fps_win_start: Instant::now(),
+                fps_win_frames: 0,
+            }
+        }
+
+        pub fn profile(&self) -> RenderProfile {
+            self.profile
+        }
+
+        pub fn preview_texture(&self) -> Option<Texture2D> {
+            Some(self.comp_rt.texture)
+        }
+
+        pub fn composite_and_publish(&mut self, plg_ssaa_tex: Texture2D) -> Texture2D {
+            let (cw, ch) = self.profile.comp_size();
+            let (tw, th) = self.profile.plt_size();
+            let (mw, mh) = self.profile.plm_size();
+            let (gw, gh) = self.profile.plg_logical_size();
+
+            if let Some((seq, bw, bh, rgba)) = crate::track_window::latest_offscreen_rgba() {
+                if seq != self.last_plt_seq && bw == tw && bh == th && rgba.len() >= (tw * th * 4) as usize {
+                    self.last_plt_seq = seq;
+                    let ctx = unsafe { get_internal_gl() }.quad_context;
+                    self.plt_tex.raw_miniquad_texture_handle().update(ctx, &rgba);
+                }
+            }
+
+            if let Some((seq, bw, bh, rgba)) = crate::meta_window::latest_offscreen_rgba() {
+                if seq != self.last_plm_seq && bw == mw && bh == mh && rgba.len() >= (mw * mh * 4) as usize {
+                    self.last_plm_seq = seq;
+                    let ctx = unsafe { get_internal_gl() }.quad_context;
+                    self.plm_tex.raw_miniquad_texture_handle().update(ctx, &rgba);
+                }
+            }
+
+            // Composite top-down into comp_rt using a standard Macroquad Camera2D pass
+            // (portable across Desktop OpenGL, macOS Core Profile, and Linux/HarmonyOS GLES 3.0)
+            let cam = Camera2D {
+                render_target: Some(self.comp_rt.clone()),
+                zoom: vec2(2.0 / cw as f32, 2.0 / ch as f32),
+                target: vec2(cw as f32 * 0.5, ch as f32 * 0.5),
+                ..Default::default()
+            };
+            push_camera_state();
+            set_camera(&cam);
+            clear_background(Color::new(0.03, 0.04, 0.07, 1.0));
+
+            draw_texture_ex(
+                self.plt_tex,
+                0.0,
+                0.0,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(tw as f32, th as f32)),
+                    ..Default::default()
+                },
+            );
+            draw_texture_ex(
+                self.plm_tex,
+                0.0,
+                th as f32,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(mw as f32, mh as f32)),
+                    ..Default::default()
+                },
+            );
+            draw_texture_ex(
+                plg_ssaa_tex,
+                mw as f32,
+                th as f32,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(gw as f32, gh as f32)),
+                    flip_y: true,
+                    ..Default::default()
+                },
+            );
+            pop_camera_state();
+
+            if let Some(syphon) = self.syphon.as_mut() {
+                unsafe {
+                    let mut mq_gl = get_internal_gl();
+                    mq_gl.flush();
+                }
+                let gl_id = self.comp_rt.texture.raw_miniquad_texture_handle().gl_internal_id();
+                syphon.publish_texture(gl_id, true);
+            }
+
+            self.fps_win_frames = self.fps_win_frames.saturating_add(1);
+            let dt = self.fps_win_start.elapsed().as_secs_f64();
+            if dt >= 0.5 {
+                let fps = (self.fps_win_frames as f64 / dt).round().clamp(0.0, 240.0) as u32;
+                SPOUT_MEASURED_FPS.store(fps, Ordering::Relaxed);
+                self.fps_win_frames = 0;
+                self.fps_win_start = Instant::now();
+            }
+            self.comp_rt.texture
+        }
     }
 }
+
+#[cfg(not(windows))]
+pub use portable_compositor::BroadcastCompositor;
 
 #[cfg(windows)]
 mod win_spout {
@@ -320,7 +534,7 @@ mod win_spout {
     }
 
     /// Persistent handle to `"SpoutSenderNames"` & `"SpoutSenderActive"` so our mappings
-    /// remain alive even if Phira Live starts before OBS is opened.
+    /// remain alive even if PhiLive starts before OBS is opened.
     struct GlobalSpoutRegistry {
         names_map: *mut c_void,
         active_map: *mut c_void,
@@ -687,7 +901,7 @@ mod win_spout {
             let exe_desc = std::env::current_exe()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Phira Live Spout2".to_string());
+                .unwrap_or_else(|| "PhiLive Spout2".to_string());
             write_fixed_cstr(&mut description, &exe_desc);
             *view = SharedTextureInfo {
                 share_handle: share_handle.0 as usize as u32,
@@ -853,17 +1067,18 @@ mod win_spout {
         None,
         Composite(SpoutSenderSlot),
         Split {
-            pl: SpoutSenderSlot,
+            plg: SpoutSenderSlot,
             plt: SpoutSenderSlot,
             plm: SpoutSenderSlot,
         },
     }
 
     pub struct BroadcastCompositor {
+        profile: RenderProfile,
         comp_tex: Texture2D,
         comp_fbo: u32,
-        pl_read_fbo: u32,
-        last_pl_gl_id: u32,
+        plg_read_fbo: u32,
+        last_plg_gl_id: u32,
         plt_gl_tex: u32,
         plt_fbo: u32,
         last_plt_seq: u64,
@@ -909,7 +1124,15 @@ mod win_spout {
 
     impl BroadcastCompositor {
         pub fn new() -> Self {
+            Self::with_profile(RenderProfile::Broadcast2xSsaa)
+        }
+
+        pub fn with_profile(profile: RenderProfile) -> Self {
             ensure_spout_clock_started();
+            configure_workers_for_profile(profile);
+            let (cw, ch) = profile.comp_size();
+            let (tw, th) = profile.plt_size();
+            let (mw, mh) = profile.plm_size();
             unsafe {
                 let mut mq_gl = get_internal_gl();
                 mq_gl.flush();
@@ -917,8 +1140,8 @@ mod win_spout {
                 let comp_mq_tex = miniquad::Texture::new_render_texture(
                     mq_gl.quad_context,
                     miniquad::TextureParams {
-                        width: COMP_W,
-                        height: COMP_H,
+                        width: cw,
+                        height: ch,
                         format: miniquad::TextureFormat::RGBA8,
                         filter: FilterMode::Linear,
                         wrap: miniquad::TextureWrap::Clamp,
@@ -940,21 +1163,26 @@ mod win_spout {
                 glClearColor(0.03, 0.04, 0.07, 1.0);
                 glClear(GL_COLOR_BUFFER_BIT);
 
-                let mut pl_read_fbo = 0u32;
-                glGenFramebuffers(1, &mut pl_read_fbo);
+                let mut plg_read_fbo = 0u32;
+                glGenFramebuffers(1, &mut plg_read_fbo);
 
-                let (plt_gl_tex, plt_fbo) = alloc_bgra_fbo_tex(PLT_W, PLT_H);
-                let (plm_gl_tex, plm_fbo) = alloc_bgra_fbo_tex(PLM_W, PLM_H);
+                let (plt_gl_tex, plt_fbo) = alloc_bgra_fbo_tex(tw, th);
+                let (plm_gl_tex, plm_fbo) = alloc_bgra_fbo_tex(mw, mh);
 
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 glBindTexture(GL_TEXTURE_2D, 0);
 
-                let dev_ctx = SpoutDeviceCtx::init();
+                let dev_ctx = if profile.publish_external() {
+                    SpoutDeviceCtx::init()
+                } else {
+                    None
+                };
                 let mut this = Self {
+                    profile,
                     comp_tex,
                     comp_fbo,
-                    pl_read_fbo,
-                    last_pl_gl_id: 0,
+                    plg_read_fbo,
+                    last_plg_gl_id: 0,
                     plt_gl_tex,
                     plt_fbo,
                     last_plt_seq: 0,
@@ -967,11 +1195,21 @@ mod win_spout {
                     fps_win_start: Instant::now(),
                     fps_win_frames: 0,
                 };
-                this.rebuild_senders(this.cur_topology);
+                if profile.publish_external() {
+                    this.rebuild_senders(this.cur_topology);
+                } else {
+                    SPOUT_READY.store(true, Ordering::Relaxed);
+                    INTEROP_ACTIVE.store(false, Ordering::Relaxed);
+                    set_status_label(format!("PLD Preview · {cw}×{ch} · 1× SSAA"));
+                }
                 mq_gl.quad_gl.render_pass(None);
                 mq_gl.quad_gl.viewport(None);
                 this
             }
+        }
+
+        pub fn profile(&self) -> RenderProfile {
+            self.profile
         }
 
         pub fn preview_texture(&self) -> Option<Texture2D> {
@@ -983,8 +1221,8 @@ mod win_spout {
             match &mut self.senders {
                 ActiveSpoutSenders::None => {}
                 ActiveSpoutSenders::Composite(s) => s.destroy(ctx_ref),
-                ActiveSpoutSenders::Split { pl, plt, plm } => {
-                    pl.destroy(ctx_ref);
+                ActiveSpoutSenders::Split { plg, plt, plm } => {
+                    plg.destroy(ctx_ref);
                     plt.destroy(ctx_ref);
                     plm.destroy(ctx_ref);
                 }
@@ -995,6 +1233,9 @@ mod win_spout {
         unsafe fn rebuild_senders(&mut self, topo: SpoutTopology) {
             self.teardown_senders();
             self.cur_topology = topo;
+            if !self.profile.publish_external() {
+                return;
+            }
             let Some(ctx) = self.dev_ctx.as_ref() else {
                 SPOUT_READY.store(false, Ordering::Relaxed);
                 INTEROP_ACTIVE.store(false, Ordering::Relaxed);
@@ -1004,13 +1245,13 @@ mod win_spout {
             match topo {
                 SpoutTopology::Composite => {
                     if let Some(slot) =
-                        SpoutSenderSlot::create(ctx, "PhiraLive", COMP_W, COMP_H, true)
+                        SpoutSenderSlot::create(ctx, "PhiLive", COMP_W, COMP_H, true)
                     {
                         let gpu_direct = !slot.interop_obj.is_null();
                         INTEROP_ACTIVE.store(gpu_direct, Ordering::Relaxed);
                         SPOUT_READY.store(true, Ordering::Relaxed);
                         let tag = if gpu_direct { "GPU Direct" } else { "D3D11 Shared" };
-                        set_status_label(format!("{tag} · PhiraLive (3072×2160)"));
+                        set_status_label(format!("{tag} · PhiLive (3072×2160)"));
                         self.senders = ActiveSpoutSenders::Composite(slot);
                     } else {
                         SPOUT_READY.store(false, Ordering::Relaxed);
@@ -1018,16 +1259,16 @@ mod win_spout {
                     }
                 }
                 SpoutTopology::SplitThree => {
-                    let pl = SpoutSenderSlot::create(ctx, "PhiraLive-PL", PL_W, PL_H, true);
-                    let plt = SpoutSenderSlot::create(ctx, "PhiraLive-PLT", PLT_W, PLT_H, false);
-                    let plm = SpoutSenderSlot::create(ctx, "PhiraLive-PLM", PLM_W, PLM_H, false);
-                    if let (Some(pl), Some(plt), Some(plm)) = (pl, plt, plm) {
-                        let gpu_direct = !pl.interop_obj.is_null();
+                    let plg = SpoutSenderSlot::create(ctx, "PhiLive-PLG", PLG_W, PLG_H, true);
+                    let plt = SpoutSenderSlot::create(ctx, "PhiLive-PLT", PLT_W, PLT_H, false);
+                    let plm = SpoutSenderSlot::create(ctx, "PhiLive-PLM", PLM_W, PLM_H, false);
+                    if let (Some(plg), Some(plt), Some(plm)) = (plg, plt, plm) {
+                        let gpu_direct = !plg.interop_obj.is_null();
                         INTEROP_ACTIVE.store(gpu_direct, Ordering::Relaxed);
                         SPOUT_READY.store(true, Ordering::Relaxed);
                         let tag = if gpu_direct { "GPU Direct" } else { "D3D11 Shared" };
-                        set_status_label(format!("{tag} · PhiraLive-PL / PLT / PLM"));
-                        self.senders = ActiveSpoutSenders::Split { pl, plt, plm };
+                        set_status_label(format!("{tag} · PhiLive-PLG / PLT / PLM"));
+                        self.senders = ActiveSpoutSenders::Split { plg, plt, plm };
                     } else {
                         SPOUT_READY.store(false, Ordering::Relaxed);
                         set_status_label("Spout2 三路纹理创建失败");
@@ -1036,22 +1277,27 @@ mod win_spout {
             }
         }
 
-        pub fn composite_and_publish(&mut self, pl_ssaa_tex: Texture2D) -> Texture2D {
+        pub fn composite_and_publish(&mut self, plg_ssaa_tex: Texture2D) -> Texture2D {
+            let (cw, ch) = self.profile.comp_size();
+            let (tw, th) = self.profile.plt_size();
+            let (mw, mh) = self.profile.plm_size();
             unsafe {
                 let mut mq_gl = get_internal_gl();
                 mq_gl.flush();
 
-                let wanted_topo = get_topology();
                 let mut force_split_refresh = false;
-                if wanted_topo != self.cur_topology {
-                    self.rebuild_senders(wanted_topo);
-                    force_split_refresh = true;
+                if self.profile.publish_external() {
+                    let wanted_topo = get_topology();
+                    if wanted_topo != self.cur_topology {
+                        self.rebuild_senders(wanted_topo);
+                        force_split_refresh = true;
+                    }
                 }
 
-                // 1. Upload offscreen PLT (3072x400) if a newer 2x-SSAA frame arrived
+                // 1. Upload offscreen PLT if a newer frame arrived
                 let mut plt_dirty = force_split_refresh;
                 if let Some((seq, buf)) = crate::track_window::latest_offscreen_bgra() {
-                    if seq != self.last_plt_seq && buf.len() >= (PLT_W * PLT_H * 4) as usize {
+                    if seq != self.last_plt_seq && buf.len() >= (tw * th * 4) as usize {
                         self.last_plt_seq = seq;
                         plt_dirty = true;
                         glBindTexture(GL_TEXTURE_2D, self.plt_gl_tex);
@@ -1060,8 +1306,8 @@ mod win_spout {
                             0,
                             0,
                             0,
-                            PLT_W as i32,
-                            PLT_H as i32,
+                            tw as i32,
+                            th as i32,
                             GL_BGRA_EXT,
                             GL_UNSIGNED_BYTE,
                             buf.as_ptr() as *const c_void,
@@ -1069,10 +1315,10 @@ mod win_spout {
                     }
                 }
 
-                // 2. Upload offscreen PLM (724x1760) ONLY when its state digest changed
+                // 2. Upload offscreen PLM ONLY when its state digest changed
                 let mut plm_dirty = force_split_refresh;
                 if let Some((seq, buf)) = crate::meta_window::latest_offscreen_bgra() {
-                    if seq != self.last_plm_seq && buf.len() >= (PLM_W * PLM_H * 4) as usize {
+                    if seq != self.last_plm_seq && buf.len() >= (mw * mh * 4) as usize {
                         self.last_plm_seq = seq;
                         plm_dirty = true;
                         glBindTexture(GL_TEXTURE_2D, self.plm_gl_tex);
@@ -1081,8 +1327,8 @@ mod win_spout {
                             0,
                             0,
                             0,
-                            PLM_W as i32,
-                            PLM_H as i32,
+                            mw as i32,
+                            mh as i32,
                             GL_BGRA_EXT,
                             GL_UNSIGNED_BYTE,
                             buf.as_ptr() as *const c_void,
@@ -1091,75 +1337,74 @@ mod win_spout {
                 }
                 glBindTexture(GL_TEXTURE_2D, 0);
 
-                // 3. Bind PL 2x-SSAA texture (4696x3520) to pl_read_fbo
-                let pl_gl_id = pl_ssaa_tex.raw_miniquad_texture_handle().gl_internal_id();
-                let pl_src_w = pl_ssaa_tex.width().round() as i32;
-                let pl_src_h = pl_ssaa_tex.height().round() as i32;
-                if pl_gl_id != self.last_pl_gl_id {
-                    self.last_pl_gl_id = pl_gl_id;
-                    glBindFramebuffer(GL_READ_FRAMEBUFFER, self.pl_read_fbo);
+                // 3. Bind PLG texture to plg_read_fbo
+                let plg_gl_id = plg_ssaa_tex.raw_miniquad_texture_handle().gl_internal_id();
+                let plg_src_w = plg_ssaa_tex.width().round() as i32;
+                let plg_src_h = plg_ssaa_tex.height().round() as i32;
+                if plg_gl_id != self.last_plg_gl_id {
+                    self.last_plg_gl_id = plg_gl_id;
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, self.plg_read_fbo);
                     glFramebufferTexture2D(
                         GL_READ_FRAMEBUFFER,
                         GL_COLOR_ATTACHMENT0,
                         GL_TEXTURE_2D,
-                        pl_gl_id,
+                        plg_gl_id,
                         0,
                     );
                 }
 
-                // CRITICAL: disable GL_SCISSOR_TEST during FBO blits so Macroquad UI clips don't crop blits!
                 mq_gl.quad_gl.scissor(None);
                 glDisable(GL_SCISSOR_TEST);
 
-                // 4. Composite unified 3072x2160 top-down canvas (used by BOTH Spout2 Composite & PLD Monitor!)
+                // 4. Composite unified top-down canvas
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self.comp_fbo);
 
-                // Top: PLT [0..3072, 0..400]
+                // Top: PLT [0..tw, 0..th]
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, self.plt_fbo);
                 glBlitFramebuffer(
                     0,
                     0,
-                    PLT_W as i32,
-                    PLT_H as i32,
+                    tw as i32,
+                    th as i32,
                     0,
                     0,
-                    PLT_W as i32,
-                    PLT_H as i32,
+                    tw as i32,
+                    th as i32,
                     GL_COLOR_BUFFER_BIT,
                     GL_NEAREST,
                 );
 
-                // Bottom-Left: PLM [0..768, 400..2160]
+                // Bottom-Left: PLM [0..mw, th..ch]
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, self.plm_fbo);
                 glBlitFramebuffer(
                     0,
                     0,
-                    PLM_W as i32,
-                    PLM_H as i32,
+                    mw as i32,
+                    mh as i32,
                     0,
-                    PLT_H as i32,
-                    PLM_W as i32,
-                    COMP_H as i32,
+                    th as i32,
+                    mw as i32,
+                    ch as i32,
                     GL_COLOR_BUFFER_BIT,
                     GL_NEAREST,
                 );
 
-                // Bottom-Right: PL [768..3072, 400..2160] (hardware 2x->1x downsample + OpenGL->TopDown Y-flip!)
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, self.pl_read_fbo);
+                // Bottom-Right: PLG [mw..cw, th..ch]
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, self.plg_read_fbo);
                 glBlitFramebuffer(
                     0,
-                    pl_src_h,
-                    pl_src_w,
+                    plg_src_h,
+                    plg_src_w,
                     0,
-                    PLM_W as i32,
-                    PLT_H as i32,
-                    COMP_W as i32,
-                    COMP_H as i32,
+                    mw as i32,
+                    th as i32,
+                    cw as i32,
+                    ch as i32,
                     GL_COLOR_BUFFER_BIT,
                     GL_LINEAR,
                 );
 
-                // 5. Publish zero-copy to Spout2!
+                // 5. Publish zero-copy to Spout2 (only in Broadcast2xSsaa / PLR)!
                 if let Some(ctx) = self.dev_ctx.as_ref() {
                     match &mut self.senders {
                         ActiveSpoutSenders::None => {}
@@ -1169,19 +1414,19 @@ mod win_spout {
                                 self.comp_fbo,
                                 0,
                                 0,
-                                COMP_W as i32,
-                                COMP_H as i32,
+                                cw as i32,
+                                ch as i32,
                                 GL_NEAREST,
                             );
                             ctx.d3d_ctx.Flush();
                         }
-                        ActiveSpoutSenders::Split { pl, plt, plm } => {
-                            pl.submit_from_fbo(
+                        ActiveSpoutSenders::Split { plg, plt, plm } => {
+                            plg.submit_from_fbo(
                                 ctx,
-                                self.pl_read_fbo,
+                                self.plg_read_fbo,
                                 0,
-                                pl_src_h,
-                                pl_src_w,
+                                plg_src_h,
+                                plg_src_w,
                                 0,
                                 GL_LINEAR,
                             );
@@ -1191,8 +1436,8 @@ mod win_spout {
                                     self.plt_fbo,
                                     0,
                                     0,
-                                    PLT_W as i32,
-                                    PLT_H as i32,
+                                    tw as i32,
+                                    th as i32,
                                     GL_NEAREST,
                                 );
                             }
@@ -1202,8 +1447,8 @@ mod win_spout {
                                     self.plm_fbo,
                                     0,
                                     0,
-                                    PLM_W as i32,
-                                    PLM_H as i32,
+                                    mw as i32,
+                                    mh as i32,
                                     GL_NEAREST,
                                 );
                             }
@@ -1235,8 +1480,8 @@ mod win_spout {
                 if self.comp_fbo != 0 {
                     glDeleteFramebuffers(1, &self.comp_fbo);
                 }
-                if self.pl_read_fbo != 0 {
-                    glDeleteFramebuffers(1, &self.pl_read_fbo);
+                if self.plg_read_fbo != 0 {
+                    glDeleteFramebuffers(1, &self.plg_read_fbo);
                 }
                 if self.plt_fbo != 0 {
                     glDeleteFramebuffers(1, &self.plt_fbo);
@@ -1257,3 +1502,26 @@ mod win_spout {
 
 #[cfg(windows)]
 pub use win_spout::BroadcastCompositor;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_render_profile_canvas_partition_invariants() {
+        for profile in [RenderProfile::Broadcast2xSsaa, RenderProfile::HalfPixel1xSsaa] {
+            let (cw, ch) = profile.comp_size();
+            let (tw, th) = profile.plt_size();
+            let (mw, mh) = profile.plm_size();
+            let (gw, gh) = profile.plg_logical_size();
+            assert_eq!(tw, cw, "PLT must span full canvas width");
+            assert_eq!(mw + gw, cw, "PLM + PLG widths must tile canvas width");
+            assert_eq!(th + gh, ch, "PLT + PLG heights must tile canvas height");
+            assert_eq!(mh, gh, "PLM and PLG must share bottom band height");
+        }
+        assert_eq!(RenderProfile::Broadcast2xSsaa.plg_render_size(), (4608, 3520));
+        assert_eq!(RenderProfile::HalfPixel1xSsaa.plg_render_size(), (1632, 1244));
+        assert!(RenderProfile::Broadcast2xSsaa.publish_external());
+        assert!(!RenderProfile::HalfPixel1xSsaa.publish_external());
+    }
+}

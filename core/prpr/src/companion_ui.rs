@@ -1,5 +1,5 @@
 //! Shared visual design & typography engine for PC companion windows (PLT & PLM):
-//! - Loads Phira's actual bundled fonts (`phigros.ttf`, `bold.ttf`, `font.ttf`) via `ab_glyph`
+//! - Loads PhiLive's bundled fonts (`phigros.ttf`, `bold.ttf`, `font.ttf`) via `ab_glyph`
 //! - Fast LRU glyph alpha-mask cache with subpixel positioning, tabular numerals, & ellipsis truncation
 //! - Aspect-correct vibrant blurred chart artwork backdrop & Phigros frosted-glass primitives
 
@@ -7,7 +7,7 @@ use glyph_brush::ab_glyph::{point, Font, FontArc, PxScale, ScaleFont};
 use lru::LruCache;
 use once_cell::sync::OnceCell;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,7 +29,7 @@ struct FontSet {
 }
 
 /// Returns true for Chinese / CJK ideographs, radicals, kana, and fullwidth CJK punctuation
-/// so Western characters stay in Phira's fonts (`phigros.ttf` / `bold.ttf` / `font.ttf`)
+/// so Western characters stay in PhiLive's fonts (`phigros.ttf` / `bold.ttf` / `font.ttf`)
 /// while CJK characters render in `Noto Sans SC`.
 #[inline]
 pub fn is_cjk_char(ch: char) -> bool {
@@ -492,8 +492,26 @@ pub fn update_shared_chart_cover(path: Option<&Path>) {
     }
 }
 
+pub fn update_shared_chart_cover_bytes(bytes: Option<&[u8]>) {
+    let img = bytes.and_then(|b| image::load_from_memory(b).ok());
+    if let Ok(mut g) = artwork_lock().lock() {
+        g.chart_img = img;
+        g.version = g.version.wrapping_add(1).max(2);
+        g.cached_grid = None;
+    }
+}
+
 pub fn update_shared_preview_cover(path: Option<&Path>) {
     let img = path.and_then(|p| image::open(p).ok());
+    if let Ok(mut g) = artwork_lock().lock() {
+        g.preview_img = img;
+        g.version = g.version.wrapping_add(1).max(2);
+        g.cached_grid = None;
+    }
+}
+
+pub fn update_shared_preview_cover_bytes(bytes: Option<&[u8]>) {
+    let img = bytes.and_then(|b| image::load_from_memory(b).ok());
     if let Ok(mut g) = artwork_lock().lock() {
         g.preview_img = img;
         g.version = g.version.wrapping_add(1).max(2);
@@ -554,7 +572,7 @@ fn ensure_shared_canvas_grid() -> CachedCanvasGrid {
         let b2 = box_blur_rgb(&b1, CANVAS_BLUR_W, CANVAS_BLUR_H, 7);
         let mut b3 = box_blur_rgb(&b2, CANVAS_BLUR_W, CANVAS_BLUR_H, 6);
 
-        // Luminous Phira frosted-glass color curve (vibrant enough for clear PL idle stage,
+        // Luminous PhiLive frosted-glass color curve (vibrant enough for clear PLG idle stage,
         // while PLT & PLM apply their frosted dark-glass veil for crisp visual distinction)
         for px in b3.chunks_exact_mut(3) {
             let rf = px[0] as f32;
@@ -609,7 +627,7 @@ fn ensure_shared_canvas_grid() -> CachedCanvasGrid {
 }
 
 /// Samples a normalized sub-rectangle `[u0..u1, v0..v1]` of the unified `3072x2160` blurred canvas
-/// into a `w x h` BGRA buffer so adjacent regions (PLT, PL, PLM) align seamlessly with zero seam jump.
+/// into a `w x h` BGRA buffer so adjacent regions (PLT, PLG, PLM) align seamlessly with zero seam jump.
 pub fn sample_shared_canvas_bgra(
     w: i32,
     h: i32,
@@ -792,7 +810,7 @@ pub fn build_window_backdrop(w: i32, h: i32, thumb_h: u32) -> (u64, Vec<u8>, Opt
     let b2 = box_blur_rgb(&b1, bw, bh, 6);
     let mut b3 = box_blur_rgb(&b2, bw, bh, 5);
 
-    // Phira frosted-glass color curve: gentle saturation lift + controlled luminance
+    // PhiLive frosted-glass color curve: gentle saturation lift + controlled luminance
     for px in b3.chunks_exact_mut(3) {
         let rf = px[0] as f32;
         let gf = px[1] as f32;

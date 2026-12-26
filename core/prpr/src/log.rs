@@ -15,7 +15,7 @@ use tracing_appender::rolling::{Builder, Rotation};
 use tracing_subscriber::{prelude::*, EnvFilter, Layer};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
-const LOG_FILE_PREFIX: &str = "phira";
+const LOG_FILE_PREFIX: &str = "philive";
 const LOG_FILE_FORMAT: &str = "%Y-%m-%d";
 const LOG_KEEP_DAYS: usize = 7;
 /// Size of the in-memory tail kept for crash exports. It survives even when
@@ -363,11 +363,21 @@ where
             msg += &message;
         }
         match level {
-            Level::TRACE => trace!("{}", msg),
-            Level::DEBUG => debug!("{}", msg),
-            Level::INFO => info!("{}", msg),
-            Level::WARN => warn!("{}", msg),
-            Level::ERROR => error!("{}", msg),
+            Level::TRACE => {
+                trace!("{}", msg);
+            }
+            Level::DEBUG => {
+                debug!("{}", msg);
+            }
+            Level::INFO => {
+                info!("{}", msg);
+            }
+            Level::WARN => {
+                warn!("{}", msg);
+            }
+            Level::ERROR => {
+                error!("{}", msg);
+            }
         }
     }
 }

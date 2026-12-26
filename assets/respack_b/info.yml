@@ -1,0 +1,7 @@
+name: "PhiLive B"
+author: "PhiLive (MINI OpenSource)"
+description: "原版 Phira 风格高清重绘打击动效 (3200x2800, 8x7)"
+hitFx: [8, 7]
+holdAtlas: [50, 50]
+holdAtlasMH: [130, 130]
+hitFxScale: 0.9

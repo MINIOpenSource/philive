@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "module description"
+      "value": "PhiLive"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "description"
+      "value": "PhiLive"
     },
     {
       "name": "EntryAbility_label",
-      "value": "Phira"
+      "value": "PhiLive"
     },
     {
       "name": "input_dialog_title_password",

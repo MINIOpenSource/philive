@@ -1,18 +1,30 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from "@kit.AbilityKit";
 import { hilog, hiAppEvent } from "@kit.PerformanceAnalysisKit";
 import { window } from "@kit.ArkUI";
-import { BusinessError } from "@kit.BasicServicesKit";
+import { BusinessError, deviceInfo } from "@kit.BasicServicesKit";
 import { copyUriToTempFile, executeClearCacheTask } from "../utils/AbilityUtils";
 import { exitKiosk } from "../utils/KioskUtils";
 import { XComponentHolder } from "../utils/XComponentHolder";
 
 const DOMAIN = 0x0000;
-const TAG = "Phira-ohos";
+const TAG = "PhiLive-ohos";
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
 
+  private is2in1Device(): boolean {
+    return deviceInfo.deviceType === "2in1";
+  }
+
   private async applyImmersiveMode(windowClass: window.Window): Promise<void> {
+    if (this.is2in1Device()) {
+      try {
+        windowClass.setWindowDecorVisible(false);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, "setWindowDecorVisible(false) unsupported: %{public}s", JSON.stringify(e));
+      }
+      return;
+    }
     try {
       await windowClass.setWindowLayoutFullScreen(true);
       await windowClass.setWindowSystemBarEnable([]);
@@ -108,15 +120,17 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       this.mainWindow = windowClass;
-      try {
-        windowClass.setWindowDecorVisible(false);
-      } catch (e) {
-        hilog.error(
-          DOMAIN,
-          TAG,
-          "Failed to setWindowDecorVisible. Cause: %{public}s",
-          JSON.stringify(e),
-        );
+      if (!this.is2in1Device()) {
+        try {
+          windowClass.setWindowDecorVisible(false);
+        } catch (e) {
+          hilog.error(
+            DOMAIN,
+            TAG,
+            "Failed to setWindowDecorVisible. Cause: %{public}s",
+            JSON.stringify(e),
+          );
+        }
       }
       try {
         await windowClass.setWindowKeepScreenOn(true);

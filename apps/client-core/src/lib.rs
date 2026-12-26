@@ -189,15 +189,240 @@ mod dir {
     }
 }
 
-async fn the_main() -> Result<()> {
-    #[cfg(target_env = "ohos")]
+#[cfg(all(
+    target_env = "ohos",
+    any(
+        feature = "ohos-pls",
+        feature = "ohos-plr",
+        feature = "ohos-pld",
+        feature = "ohos-plh"
+    )
+))]
+async fn run_ohos_studio_role() -> Result<()> {
+    *DATA_PATH.lock().unwrap() = Some("/data/storage/el2/base".to_owned());
+    *CACHE_DIR.lock().unwrap() = Some("/data/storage/el2/base/cache".to_owned());
+    prpr::core::DPI_VALUE.store(250, std::sync::atomic::Ordering::Relaxed);
+
+    init_assets();
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+
+    let dir = dir::root()?;
+    log::register_with_dir(std::path::Path::new(&dir).join("logs"));
+    let _ = std::fs::create_dir_all("/data/storage/el2/base/cache/mirror_charts");
+    std::env::set_current_dir("/data/storage/el2/base").ok();
+
+    let rx = {
+        let (tx, rx) = mpsc::channel();
+        *MESSAGES_TX.lock().unwrap() = Some(tx);
+        rx
+    };
+    unsafe { get_internal_gl() }
+        .quad_context
+        .display_mut()
+        .set_pause_resume_listener(on_pause_resume);
+    once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
+
+    let cjk_reg = load_file("noto_sc_regular.ttf")
+        .await
+        .ok()
+        .and_then(|b| FontArc::try_from_vec(b).ok());
+    let cjk_bold = load_file("noto_sc_bold.ttf")
+        .await
+        .ok()
+        .and_then(|b| FontArc::try_from_vec(b).ok())
+        .or_else(|| cjk_reg.clone());
+
+    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
+    let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
+    let pgr_fallback = cjk_bold.clone().unwrap_or_else(|| font.clone());
+    PGR_FONT.with(move |it| *it.borrow_mut() = Some(TextPainter::new(pgr_font, Some(pgr_fallback))));
+
+    if let Ok(bold_bytes) = load_file("bold.ttf").await {
+        if let Ok(bold_font) = FontArc::try_from_vec(bold_bytes) {
+            let bold_fallback = cjk_bold.unwrap_or_else(|| font.clone());
+            prpr::core::BOLD_FONT.with(|it| *it.borrow_mut() = Some(TextPainter::new(bold_font, Some(bold_fallback))));
+        }
+    }
+    let mut painter = TextPainter::new(font, cjk_reg);
+
+    #[cfg(feature = "ohos-pls")]
     {
+        prpr::mirror::set_studio_node_role(prpr::mirror::StudioNodeRole::Server);
+        prpr::mirror::ensure_started();
+        prpr::weblive::set_lan_ip(prpr::mirror::get_local_lan_ip());
+        prpr::weblive::start_server();
+        let _ = prpr::studio_bus::start_studio_host_bus(prpr::studio_bus::STUDIO_BUS_PORT, true);
+        let initial_scene: Box<dyn prpr::scene::Scene> = Box::new(prpr::studio_bus::PlsStatusScene::new());
+        let mut main = Main::new(initial_scene, TimeManager::default(), None).await?;
+        loop {
+            let _ = rx.try_recv();
+            main.update()?;
+            main.render(&mut painter)?;
+            prpr::ext::flush_pending_texture_deletions();
+            next_frame().await;
+        }
+    }
+
+    #[cfg(all(
+        not(feature = "ohos-pls"),
+        any(feature = "ohos-plr", feature = "ohos-pld", feature = "ohos-plh")
+    ))]
+    {
+        let is_plr = cfg!(feature = "ohos-plr");
+        let is_plh = cfg!(feature = "ohos-plh");
+        let role = if is_plh {
+            prpr::mirror::StudioNodeRole::Monolithic
+        } else if is_plr {
+            prpr::mirror::StudioNodeRole::Renderer
+        } else {
+            prpr::mirror::StudioNodeRole::Dashboard
+        };
+        let profile = if is_plr || is_plh {
+            prpr::spout_out::RenderProfile::Broadcast2xSsaa
+        } else {
+            prpr::spout_out::RenderProfile::HalfPixel1xSsaa
+        };
+        prpr::mirror::set_studio_node_role(role);
+        if is_plh {
+            prpr::mirror::ensure_started();
+            prpr::weblive::set_lan_ip(prpr::mirror::get_local_lan_ip());
+            prpr::weblive::start_server();
+            let _ = prpr::studio_bus::start_studio_host_bus(prpr::studio_bus::STUDIO_BUS_PORT, true);
+        } else {
+            prpr::studio_bus::start_studio_subscriber(role, None);
+        }
+        let initial_scene: Box<dyn prpr::scene::Scene> = Box::new(prpr::mirror::MirrorHostScene::new());
+
+        let (plg_rw, plg_rh) = profile.plg_render_size();
+        let ssaa_rt: std::rc::Rc<std::cell::RefCell<Option<(u32, u32, RenderTarget)>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut main = {
+            let ssaa_clone = std::rc::Rc::clone(&ssaa_rt);
+            Main::new(initial_scene, TimeManager::default(), move || {
+                let mut guard = ssaa_clone.borrow_mut();
+                let need_new = guard.as_ref().map(|(w, h, _)| *w != plg_rw || *h != plg_rh).unwrap_or(true);
+                if need_new {
+                    let rt = render_target(plg_rw, plg_rh);
+                    rt.texture.set_filter(FilterMode::Linear);
+                    *guard = Some((plg_rw, plg_rh, rt));
+                }
+                guard.as_ref().map(|(_, _, rt)| rt.clone())
+            })
+            .await?
+        };
+        let mut compositor = prpr::spout_out::BroadcastCompositor::with_profile(profile);
+        let mut last_tick: u64 = 0;
+        let mut dashboard = if !is_plr {
+            Some(prpr::dashboard::PhiLiveDashboard::new())
+        } else {
+            None
+        };
+        let tm = TimeManager::default();
+        const FPS_BUF_SIZE: usize = 60;
+        let mut fps_times = VecDeque::<f32>::with_capacity(FPS_BUF_SIZE);
+        let mut last_frame_start = f32::NAN;
+        let mut fps_time_sum = 0.0f32;
+        let mut plr_panel = if is_plr {
+            Some(prpr::studio_bus::PlrControlPanel::new())
+        } else {
+            None
+        };
+
+        loop {
+            let _ = rx.try_recv();
+            let frame_start = tm.real_time() as f32;
+            if !last_frame_start.is_nan() {
+                if fps_times.len() == FPS_BUF_SIZE {
+                    fps_time_sum -= fps_times.pop_front().unwrap();
+                }
+                let dt = frame_start - last_frame_start;
+                fps_times.push_back(dt);
+                fps_time_sum += dt;
+            }
+            last_frame_start = frame_start;
+            let live_fps = if fps_times.is_empty() || fps_time_sum <= 1e-6 {
+                60u32
+            } else {
+                (fps_times.len() as f32 / fps_time_sum).round().clamp(1.0, 999.0) as u32
+            };
+
+            main.update()?;
+            let due = prpr::spout_out::take_spout_60fps_tick(&mut last_tick);
+            if due {
+                let rt = {
+                    let mut guard = ssaa_rt.borrow_mut();
+                    let need_new = guard.as_ref().map(|(w, h, _)| *w != plg_rw || *h != plg_rh).unwrap_or(true);
+                    if need_new {
+                        let new_rt = render_target(plg_rw, plg_rh);
+                        new_rt.texture.set_filter(FilterMode::Linear);
+                        *guard = Some((plg_rw, plg_rh, new_rt));
+                    }
+                    guard.as_ref().unwrap().2.clone()
+                };
+                prpr::ui::set_global_ui_render_target(Some(rt));
+                main.viewport = Some((0, 0, plg_rw as i32, plg_rh as i32));
+                main.render(&mut painter)?;
+                prpr::ui::set_global_ui_render_target(None);
+            }
+            if let Some((_, _, rt)) = ssaa_rt.borrow().as_ref() {
+                let comp_tex = if due {
+                    compositor.composite_and_publish(rt.texture)
+                } else {
+                    compositor.preview_texture().unwrap_or(rt.texture)
+                };
+                if let Some(pld) = dashboard.as_mut() {
+                    pld.render(&mut painter, comp_tex, live_fps);
+                } else if let Some(panel) = plr_panel.as_mut() {
+                    panel.render(&mut painter, live_fps);
+                }
+            }
+            prpr::ext::flush_pending_texture_deletions();
+            next_frame().await;
+        }
+    }
+}
+
+async fn the_main() -> Result<()> {
+    #[cfg(all(
+        target_env = "ohos",
+        any(
+            feature = "ohos-pls",
+            feature = "ohos-plr",
+            feature = "ohos-pld",
+            feature = "ohos-plh"
+        )
+    ))]
+    {
+        return run_ohos_studio_role().await;
+    }
+
+    #[cfg(all(
+        target_env = "ohos",
+        not(any(
+            feature = "ohos-pls",
+            feature = "ohos-plr",
+            feature = "ohos-pld",
+            feature = "ohos-plh"
+        ))
+    ))]
+    {
+        prpr::mirror::set_studio_node_role(prpr::mirror::StudioNodeRole::Client);
         *DATA_PATH.lock().unwrap() = Some("/data/storage/el2/base".to_owned());
         *CACHE_DIR.lock().unwrap() = Some("/data/storage/el2/base/cache".to_owned());
         prpr::core::DPI_VALUE.store(250, std::sync::atomic::Ordering::Relaxed);
-    };
+    }
 
     init_assets();
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -417,7 +642,7 @@ async fn the_main() -> Result<()> {
 
 fn build_global_window_conf() -> Conf {
     let mut conf = build_conf();
-    conf.window_title = "Phira Live Client".to_owned();
+    conf.window_title = "PhiLive Client".to_owned();
     conf.window_width = 1280;
     conf.window_height = 720;
     conf.window_resizable = true;
@@ -427,7 +652,7 @@ fn build_global_window_conf() -> Conf {
         big: *include_bytes!("../icon/big"),
     });
 
-    #[cfg(target_os = "windows")]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         let client_dir = prpr::embedded_assets::desktop_app_dir("client").join("data");
         conf.fullscreen = std::fs::read_to_string(client_dir.join("data.json"))

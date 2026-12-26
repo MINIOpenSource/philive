@@ -1,7 +1,7 @@
-//! Independent borderless Windows companion window ("Phira Live Metadata" / PLM):
-//! - Fixed 724x1760 vertical glass companion sitting between PL (2348x1760) and Right Lyrics/Handcam (768x2160)
-//! - Authentic Phira / Phigros editorial aesthetic: bundled `phigros.ttf` / `bold.ttf` / `font.ttf`,
-//!   live blurred chart illustration backdrop shared with PL & PLT, 2x SSAA (1448x3520 -> 724x1760)
+//! Companion metadata panel ("PhiLive Metadata" / PLM):
+//! - Fixed 768x1760 vertical glass companion sitting to the left of PLG (2304x1760)
+//! - PhiLive / Phigros editorial aesthetic: bundled `phigros.ttf` / `bold.ttf` / `font.ttf`,
+//!   live blurred chart illustration backdrop shared with PLG & PLT, 2x SSAA in PLR / 1x SSAA in PLD
 //! - Dual-mode adaptive layout:
 //!   * Normal Mode: Current & Queued Songs (`曲目排队`) / Chat (`弹幕`) / Room Activity (`直播动态`)
 //!   * Tournament Mode: Adaptive Live Players (`A..N`) / Cumulative Standings (`# | <> | SC`) / Adaptive Feed
@@ -50,6 +50,13 @@ pub enum LiveEvent {
         medal_name: Option<String>,
         #[serde(default)]
         medal_level: u8,
+        #[serde(default)]
+        message_id: Option<i64>,
+    },
+    #[serde(alias = "sc_del", alias = "superchat_del")]
+    SuperChatDel {
+        #[serde(default)]
+        message_ids: Vec<i64>,
     },
     Gift {
         user: String,
@@ -67,6 +74,8 @@ pub enum LiveEvent {
         level: u8,
         #[serde(default = "default_one_u32")]
         count: u32,
+        #[serde(default)]
+        unit: Option<String>,
     },
     Enter {
         user: String,
@@ -81,9 +90,29 @@ pub enum LiveEvent {
     Follow {
         user: String,
     },
+    LiveStart {
+        #[serde(default)]
+        room_id: i64,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        area_name: String,
+    },
+    LiveEnd {
+        #[serde(default)]
+        room_id: i64,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        area_name: String,
+    },
+    InteractionEnd {
+        #[serde(default)]
+        game_id: String,
+    },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DanmakuEntry {
     pub user: String,
     pub text: String,
@@ -91,9 +120,11 @@ pub struct DanmakuEntry {
     pub medal_name: Option<String>,
     pub medal_level: u8,
     pub sc_price: Option<f32>,
+    #[serde(default)]
+    pub sc_message_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActivityKind {
     Gift,
     Guard(u8),
@@ -103,12 +134,20 @@ pub enum ActivityKind {
     System,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActivityEntry {
     pub user: String,
     pub kind: ActivityKind,
     pub detail: String,
     pub highlight: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MetaFeedSnapshot {
+    pub revision: u64,
+    pub queue: Vec<(String, String)>,
+    pub danmaku: Vec<DanmakuEntry>,
+    pub events: Vec<ActivityEntry>,
 }
 
 #[derive(Default)]
@@ -122,35 +161,78 @@ static META_STATE: OnceCell<Mutex<MetaFeedState>> = OnceCell::new();
 static FEED_REVISION: AtomicU64 = AtomicU64::new(1);
 static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
 static OFFSCREEN_WORKER_STARTED: AtomicBool = AtomicBool::new(false);
-static LATEST_PLM_FRAME: OnceCell<Mutex<Option<(u64, std::sync::Arc<Vec<u8>>)>>> = OnceCell::new();
+static PLM_OUT_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(PLM_W as u32);
+static PLM_OUT_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(PLM_H as u32);
+static PLM_SSAA_2X: AtomicBool = AtomicBool::new(true);
+static LATEST_PLM_FRAME: OnceCell<Mutex<Option<(u64, u32, u32, std::sync::Arc<Vec<u8>>)>>> = OnceCell::new();
+static LATEST_PLM_RGBA_FRAME: OnceCell<Mutex<Option<(u64, u32, u32, std::sync::Arc<Vec<u8>>)>>> = OnceCell::new();
+
+pub fn configure_render_profile(out_w: u32, out_h: u32, ssaa_2x: bool) {
+    PLM_OUT_W.store(out_w.max(64), Ordering::SeqCst);
+    PLM_OUT_H.store(out_h.max(64), Ordering::SeqCst);
+    PLM_SSAA_2X.store(ssaa_2x, Ordering::SeqCst);
+}
+
+pub fn feed_revision() -> u64 {
+    FEED_REVISION.load(Ordering::Relaxed)
+}
+
+pub fn export_feed_snapshot() -> MetaFeedSnapshot {
+    let rev = FEED_REVISION.load(Ordering::Relaxed);
+    if let Ok(g) = state().lock() {
+        MetaFeedSnapshot {
+            revision: rev,
+            queue: g.queue.clone(),
+            danmaku: g.danmaku.iter().cloned().collect(),
+            events: g.events.iter().cloned().collect(),
+        }
+    } else {
+        MetaFeedSnapshot {
+            revision: rev,
+            ..Default::default()
+        }
+    }
+}
+
+pub fn apply_feed_snapshot(snap: MetaFeedSnapshot) {
+    static LAST_APPLIED_REMOTE_REV: AtomicU64 = AtomicU64::new(u64::MAX);
+    if LAST_APPLIED_REMOTE_REV.load(Ordering::Relaxed) == snap.revision
+        && state().lock().map(|g| g.queue == snap.queue).unwrap_or(false)
+    {
+        return;
+    }
+    if let Ok(mut g) = state().lock() {
+        g.queue = snap.queue;
+        g.danmaku = snap.danmaku.into_iter().collect();
+        g.events = snap.events.into_iter().collect();
+        LAST_APPLIED_REMOTE_REV.store(snap.revision, Ordering::Relaxed);
+        FEED_REVISION.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 pub fn latest_offscreen_bgra() -> Option<(u64, std::sync::Arc<Vec<u8>>)> {
     LATEST_PLM_FRAME
         .get()
+        .and_then(|c| c.lock().ok().and_then(|g| g.as_ref().map(|(seq, _, _, b)| (*seq, b.clone()))))
+}
+
+pub fn latest_offscreen_rgba() -> Option<(u64, u32, u32, std::sync::Arc<Vec<u8>>)> {
+    LATEST_PLM_RGBA_FRAME
+        .get()
         .and_then(|c| c.lock().ok().and_then(|g| g.clone()))
 }
 
-#[cfg(not(windows))]
-pub fn start_offscreen_worker() {}
-
-#[cfg(windows)]
 pub fn start_offscreen_worker() {
     if OFFSCREEN_WORKER_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let _ = std::thread::Builder::new()
-        .name("phira-plm-offscreen".to_string())
-        .spawn(win_impl::run_offscreen_worker);
+        .name("philive-plm-offscreen".to_string())
+        .spawn(plm_render::run_offscreen_worker);
 }
 
-#[cfg(not(windows))]
-pub fn hit_test_tournament_y(_y_1x: i32) -> Option<(u8, String)> {
-    None
-}
-
-#[cfg(windows)]
 pub fn hit_test_tournament_y(y_1x: i32) -> Option<(u8, String)> {
-    win_impl::hit_test_y(y_1x)
+    plm_render::hit_test_y(y_1x)
 }
 
 fn state() -> &'static Mutex<MetaFeedState> {
@@ -215,21 +297,30 @@ pub fn clear_queue() {
     }
 }
 
-/// Parses `@PLR` song request syntax from danmaku/SC text:
-/// - `@PLR12345` -> `("#12345", "")`
-/// - `@PLR这是标题` -> `("", "这是标题")`
-/// - `@PLR12345+这是标题` -> `("#12345", "这是标题")`
+pub fn clear_plm() {
+    if let Ok(mut g) = state().lock() {
+        g.queue.clear();
+        g.danmaku.clear();
+        g.events.clear();
+        FEED_REVISION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Parses `@PL` song request syntax from danmaku/SC text:
+/// - `@PL12345` -> `("#12345", "")`
+/// - `@PL这是标题` -> `("", "这是标题")`
+/// - `@PL12345+这是标题` -> `("#12345", "这是标题")`
 pub fn parse_plr_request(text: &str) -> Option<(String, String)> {
     let trimmed = text.trim();
     let mut rest_opt: Option<&str> = None;
     for (idx, ch) in trimmed.char_indices() {
         if ch == '@' || ch == '＠' {
             let after_at = &trimmed[idx + ch.len_utf8()..];
-            if after_at.len() >= 3
-                && after_at.is_char_boundary(3)
-                && after_at[..3].eq_ignore_ascii_case("plr")
+            if after_at.len() >= 2
+                && after_at.is_char_boundary(2)
+                && after_at[..2].eq_ignore_ascii_case("pl")
             {
-                let candidate = after_at[3..].trim();
+                let candidate = after_at[2..].trim();
                 if !candidate.is_empty() {
                     rest_opt = Some(candidate);
                     break;
@@ -298,7 +389,7 @@ pub fn remove_matching_queue_item(chart_id: Option<i32>, chart_name: &str) -> bo
 }
 
 /// Ingests a structured `LiveEvent` into PLM's danmaku/activity feeds and automatically
-/// enqueues `@PLR...` requests found in Danmaku / SuperChat messages.
+/// enqueues `@PL...` requests found in Danmaku / SuperChat messages.
 /// Returns `true` if a song request was added to the queue.
 pub fn ingest_live_event(ev: LiveEvent) -> bool {
     let mut queued = false;
@@ -337,6 +428,7 @@ pub fn ingest_live_event(ev: LiveEvent) -> bool {
                     medal_name: medal_name.filter(|m| !m.trim().is_empty()),
                     medal_level,
                     sc_price: None,
+                    sc_message_id: None,
                 });
                 while g.danmaku.len() > 64 {
                     g.danmaku.pop_front();
@@ -349,6 +441,7 @@ pub fn ingest_live_event(ev: LiveEvent) -> bool {
                 guard_level,
                 medal_name,
                 medal_level,
+                message_id,
             } => {
                 if let Some((tag, title)) = parse_plr_request(&text) {
                     let exists = g.queue.iter().any(|(t, n)| {
@@ -374,9 +467,16 @@ pub fn ingest_live_event(ev: LiveEvent) -> bool {
                     medal_name: medal_name.filter(|m| !m.trim().is_empty()),
                     medal_level,
                     sc_price: Some(price.max(1.0)),
+                    sc_message_id: message_id,
                 });
                 while g.danmaku.len() > 64 {
                     g.danmaku.pop_front();
+                }
+            }
+            LiveEvent::SuperChatDel { message_ids } => {
+                if !message_ids.is_empty() {
+                    g.danmaku
+                        .retain(|d| !d.sc_message_id.is_some_and(|id| message_ids.contains(&id)));
                 }
             }
             LiveEvent::Gift {
@@ -400,10 +500,16 @@ pub fn ingest_live_event(ev: LiveEvent) -> bool {
                     g.events.pop_front();
                 }
             }
-            LiveEvent::Guard { user, level, count } => {
+            LiveEvent::Guard {
+                user,
+                level,
+                count,
+                unit,
+            } => {
                 let lvl_name = guard_level_name(level);
-                let detail = if count > 1 {
-                    format!("开通了 {lvl_name} ×{count}")
+                let unit_str = unit.as_deref().unwrap_or("").trim();
+                let detail = if count > 1 || !unit_str.is_empty() {
+                    format!("开通了 {lvl_name} ×{count}{unit_str}")
                 } else {
                     format!("开通了 {lvl_name}")
                 };
@@ -460,6 +566,62 @@ pub fn ingest_live_event(ev: LiveEvent) -> bool {
                     g.events.pop_front();
                 }
             }
+            LiveEvent::LiveStart {
+                room_id,
+                title,
+                area_name,
+            } => {
+                let detail = if !title.trim().is_empty() {
+                    format!("直播开始 · {}", title.trim())
+                } else if room_id > 0 {
+                    format!("直播开始 #{room_id}")
+                } else {
+                    "直播开始".to_string()
+                };
+                let highlight = (!area_name.trim().is_empty()).then_some(area_name);
+                g.events.push_back(ActivityEntry {
+                    user: String::new(),
+                    kind: ActivityKind::System,
+                    detail,
+                    highlight,
+                });
+                while g.events.len() > 32 {
+                    g.events.pop_front();
+                }
+            }
+            LiveEvent::LiveEnd {
+                room_id,
+                title,
+                ..
+            } => {
+                let detail = if !title.trim().is_empty() {
+                    format!("直播结束 · {}", title.trim())
+                } else if room_id > 0 {
+                    format!("直播结束 #{room_id}")
+                } else {
+                    "直播已结束".to_string()
+                };
+                g.events.push_back(ActivityEntry {
+                    user: String::new(),
+                    kind: ActivityKind::System,
+                    detail,
+                    highlight: None,
+                });
+                while g.events.len() > 32 {
+                    g.events.pop_front();
+                }
+            }
+            LiveEvent::InteractionEnd { .. } => {
+                g.events.push_back(ActivityEntry {
+                    user: String::new(),
+                    kind: ActivityKind::System,
+                    detail: "互动玩法场次结束".to_string(),
+                    highlight: None,
+                });
+                while g.events.len() > 32 {
+                    g.events.pop_front();
+                }
+            }
         }
         FEED_REVISION.fetch_add(1, Ordering::Relaxed);
     }
@@ -508,7 +670,7 @@ pub fn open_window() {
         return;
     }
     std::thread::Builder::new()
-        .name("phira-live-metadata".to_string())
+        .name("philive-metadata".to_string())
         .spawn(|| {
             win_impl::run_window();
         })
@@ -523,322 +685,68 @@ pub fn close_window() {
 #[cfg(not(windows))]
 pub fn close_window() {}
 
-#[cfg(windows)]
-mod win_impl {
+mod plm_render {
     use super::*;
     use crate::companion_ui::{
         aa_circle, aa_poly, blend_rect, blit_bgra_scaled, downsample_2x_bgra, draw_slanted_bar,
         draw_text_center, draw_text_line, draw_text_right, ellipsize_text, is_artwork_active,
         measure_text_px, sample_shared_canvas_bgra, shared_artwork_version, FontRole,
     };
-    use std::ffi::c_void;
     use std::hash::{Hash, Hasher};
-    use std::ptr::{null, null_mut};
 
-    type HWND = *mut c_void;
-    type HDC = *mut c_void;
-    type HGDIOBJ = *mut c_void;
-    type HBITMAP = *mut c_void;
-    type HINSTANCE = *mut c_void;
-    type HICON = *mut c_void;
-    type HCURSOR = *mut c_void;
-    type HBRUSH = *mut c_void;
-    type LRESULT = isize;
-    type WPARAM = usize;
-    type LPARAM = isize;
-
-    const WS_POPUP: u32 = 0x80000000;
-    const WS_VISIBLE: u32 = 0x10000000;
-    const WM_DESTROY: u32 = 0x0002;
-    const WM_PAINT: u32 = 0x000F;
-    const WM_CLOSE: u32 = 0x0010;
-    const WM_ERASEBKGND: u32 = 0x0014;
-    const WM_SETICON: u32 = 0x0080;
-    const WM_NCLBUTTONDOWN: u32 = 0x00A1;
-    const WM_LBUTTONDOWN: u32 = 0x0201;
-    const HTCAPTION: WPARAM = 2;
-    const ICON_SMALL: usize = 0;
-    const ICON_BIG: usize = 1;
-    const PM_REMOVE: u32 = 0x0001;
-    const SRCCOPY: u32 = 0x00CC0020;
-
-    #[repr(C)]
-    struct POINT {
-        x: i32,
-        y: i32,
-    }
-
-    #[repr(C)]
-    struct RECT {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
-    #[repr(C)]
-    struct MSG {
-        hwnd: HWND,
-        message: u32,
-        w_param: WPARAM,
-        l_param: LPARAM,
-        time: u32,
-        pt: POINT,
-    }
-
-    #[repr(C)]
-    struct PAINTSTRUCT {
-        hdc: HDC,
-        f_erase: i32,
-        rc_paint: RECT,
-        f_restore: i32,
-        f_inc_update: i32,
-        rgb_reserved: [u8; 32],
-    }
-
-    #[repr(C)]
-    struct WNDCLASSW {
-        style: u32,
-        lpfn_wnd_proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-        cb_cls_extra: i32,
-        cb_wnd_extra: i32,
-        h_instance: HINSTANCE,
-        h_icon: HICON,
-        h_cursor: HCURSOR,
-        hbr_background: HBRUSH,
-        lpsz_menu_name: *const u16,
-        lpsz_class_name: *const u16,
-    }
-
-    #[repr(C)]
-    struct BITMAPINFOHEADER {
-        bi_size: u32,
-        bi_width: i32,
-        bi_height: i32,
-        bi_planes: u16,
-        bi_bit_count: u16,
-        bi_compression: u32,
-        bi_size_image: u32,
-        bi_x_pels_per_meter: i32,
-        bi_y_pels_per_meter: i32,
-        bi_clr_used: u32,
-        bi_clr_important: u32,
-    }
-
-    #[repr(C)]
-    struct ICONINFO {
-        f_icon: i32,
-        x_hotspot: u32,
-        y_hotspot: u32,
-        hbm_mask: HBITMAP,
-        hbm_color: HBITMAP,
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn RegisterClassW(wc: *const WNDCLASSW) -> u16;
-        fn CreateWindowExW(
-            ex_style: u32,
-            class_name: *const u16,
-            window_name: *const u16,
-            style: u32,
-            x: i32,
-            y: i32,
-            w: i32,
-            h: i32,
-            parent: HWND,
-            menu: *mut c_void,
-            inst: HINSTANCE,
-            param: *mut c_void,
-        ) -> HWND;
-        fn DefWindowProcW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
-        fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> i32;
-        fn TranslateMessage(msg: *const MSG) -> i32;
-        fn DispatchMessageW(msg: *const MSG) -> LRESULT;
-        fn PostQuitMessage(code: i32);
-        fn DestroyWindow(hwnd: HWND) -> i32;
-        fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
-        fn UpdateWindow(hwnd: HWND) -> i32;
-        fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
-        fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> i32;
-        fn ReleaseCapture() -> i32;
-        fn SendMessageW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
-        fn CreateIconIndirect(info: *const ICONINFO) -> HICON;
-        fn DestroyIcon(icon: HICON) -> i32;
-    }
-
-    #[link(name = "gdi32")]
-    extern "system" {
-        fn CreateCompatibleDC(hdc: HDC) -> HDC;
-        fn DeleteDC(hdc: HDC) -> i32;
-        fn SelectObject(hdc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
-        fn DeleteObject(obj: HGDIOBJ) -> i32;
-        fn GdiFlush() -> i32;
-        fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> HBITMAP;
-        fn BitBlt(
-            dst: HDC,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            src: HDC,
-            x1: i32,
-            y1: i32,
-            rop: u32,
-        ) -> i32;
-        fn CreateDIBSection(
-            hdc: HDC,
-            bmi: *const BITMAPINFOHEADER,
-            usage: u32,
-            bits: *mut *mut c_void,
-            section: *mut c_void,
-            offset: u32,
-        ) -> HBITMAP;
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
-    }
-
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmFlush() -> i32;
-    }
-
-    fn to_wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    unsafe fn build_phira_hicon() -> HICON {
-        let Some((rgba, w, h)) = crate::track_window::get_window_icon_rgba() else {
-            return null_mut();
-        };
-        if rgba.len() < (w * h * 4) as usize {
-            return null_mut();
-        }
-        let bmi = BITMAPINFOHEADER {
-            bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            bi_width: w as i32,
-            bi_height: -(h as i32),
-            bi_planes: 1,
-            bi_bit_count: 32,
-            bi_compression: 0,
-            bi_size_image: 0,
-            bi_x_pels_per_meter: 0,
-            bi_y_pels_per_meter: 0,
-            bi_clr_used: 0,
-            bi_clr_important: 0,
-        };
-        let mut bits: *mut c_void = null_mut();
-        let hbm_color = CreateDIBSection(null_mut(), &bmi, 0, &mut bits, null_mut(), 0);
-        if hbm_color.is_null() || bits.is_null() {
-            return null_mut();
-        }
-        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        for i in 0..(w * h) as usize {
-            dst[i * 4] = rgba[i * 4 + 2];
-            dst[i * 4 + 1] = rgba[i * 4 + 1];
-            dst[i * 4 + 2] = rgba[i * 4];
-            dst[i * 4 + 3] = rgba[i * 4 + 3];
-        }
-        let hbm_mask = CreateBitmap(w as i32, h as i32, 1, 1, null());
-        let ii = ICONINFO {
-            f_icon: 1,
-            x_hotspot: 0,
-            y_hotspot: 0,
-            hbm_mask,
-            hbm_color,
-        };
-        let icon = CreateIconIndirect(&ii);
-        DeleteObject(hbm_color);
-        DeleteObject(hbm_mask);
-        icon
-    }
-
-    struct HitRow {
-        y0: i32, // 1x logical window coordinates
-        y1: i32,
-        slot: u8,
-        peer_ip: String,
+    pub(super) struct HitRow {
+        pub(super) y0: i32, // 1x logical window coordinates (0..1760)
+        pub(super) y1: i32,
+        pub(super) slot: u8,
+        pub(super) peer_ip: String,
     }
 
     static CLICK_ROWS: OnceCell<Mutex<Vec<HitRow>>> = OnceCell::new();
 
-    fn click_rows() -> &'static Mutex<Vec<HitRow>> {
+    pub(super) fn click_rows() -> &'static Mutex<Vec<HitRow>> {
         CLICK_ROWS.get_or_init(|| Mutex::new(Vec::new()))
     }
 
-    struct PlmSurface {
-        out_dc: HDC,
-        out_dib: HBITMAP,
-        out_old: HGDIOBJ,
-        out_bits: *mut u8,
-        hi_buf: Vec<u8>,
-        bg_ver: u64,
-        bg_pixels: Vec<u8>,
-        thumb: Option<(u32, u32, Vec<u8>)>,
-        last_digest: u64,
+    pub(super) struct PlmRasterizer {
+        pub(super) hi_w: i32,
+        pub(super) hi_h: i32,
+        pub(super) hi_buf: Vec<u8>,
+        pub(super) bg_ver: u64,
+        pub(super) bg_pixels: Vec<u8>,
+        pub(super) thumb: Option<(u32, u32, Vec<u8>)>,
+        pub(super) last_digest: u64,
     }
 
-    impl PlmSurface {
-        unsafe fn new() -> Self {
-            let out_dc = CreateCompatibleDC(null_mut());
-            let bmi = BITMAPINFOHEADER {
-                bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                bi_width: PLM_W,
-                bi_height: -PLM_H,
-                bi_planes: 1,
-                bi_bit_count: 32,
-                bi_compression: 0,
-                bi_size_image: 0,
-                bi_x_pels_per_meter: 0,
-                bi_y_pels_per_meter: 0,
-                bi_clr_used: 0,
-                bi_clr_important: 0,
-            };
-            let mut out_bits: *mut c_void = null_mut();
-            let out_dib = CreateDIBSection(out_dc, &bmi, 0, &mut out_bits, null_mut(), 0);
-            let out_old = SelectObject(out_dc, out_dib);
-            let hw = (PLM_W * 2) as usize;
-            let hh = (PLM_H * 2) as usize;
+    impl PlmRasterizer {
+        pub(super) fn new() -> Self {
             Self {
-                out_dc,
-                out_dib,
-                out_old,
-                out_bits: out_bits as *mut u8,
-                hi_buf: vec![0u8; hw * hh * 4],
+                hi_w: 0,
+                hi_h: 0,
+                hi_buf: Vec::new(),
                 bg_ver: u64::MAX,
                 bg_pixels: Vec::new(),
                 thumb: None,
                 last_digest: 0,
             }
         }
-    }
 
-    impl Drop for PlmSurface {
-        fn drop(&mut self) {
-            unsafe {
-                if !self.out_dib.is_null() {
-                    SelectObject(self.out_dc, self.out_old);
-                    DeleteObject(self.out_dib);
-                    DeleteDC(self.out_dc);
-                }
+        pub(super) fn ensure_size(&mut self, w: i32, h: i32) {
+            if self.hi_w != w || self.hi_h != h || self.hi_buf.len() != (w * h * 4) as usize {
+                self.hi_w = w;
+                self.hi_h = h;
+                self.hi_buf.resize((w * h * 4) as usize, 0);
+                self.bg_ver = u64::MAX;
+                self.last_digest = 0;
             }
         }
     }
 
-    thread_local! {
-        static SURF: std::cell::RefCell<Option<PlmSurface>> = const { std::cell::RefCell::new(None) };
-    }
-
-    /// Computes a fast 64-bit state digest so we only re-rasterize the 1448x3520 2x SSAA canvas
-    /// when artwork, live scores, connection state, song selection, or chat/feed actually change.
-    fn compute_state_digest() -> u64 {
+    pub(super) fn compute_state_digest() -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         shared_artwork_version().hash(&mut h);
         is_artwork_active().hash(&mut h);
         FEED_REVISION.load(Ordering::Relaxed).hash(&mut h);
+        crate::bili_open::status_snapshot().short_plm_tag().hash(&mut h);
         let t_mode = crate::mirror::host_tournament_mode();
         t_mode.hash(&mut h);
         if t_mode {
@@ -1074,13 +982,14 @@ mod win_impl {
         }
     }
 
-    fn render_plm_2x(surf: &mut PlmSurface) {
-        let w = PLM_W * 2;
-        let h = PLM_H * 2;
-        let s = 2.0f32;
-        let si = |v: i32| -> i32 { v * 2 };
+    pub(super) fn render_plm(surf: &mut PlmRasterizer, w: i32, h: i32) {
+        surf.ensure_size(w, h);
+        let sx_f = w as f32 / PLM_W as f32;
+        let sy_f = h as f32 / PLM_H as f32;
+        let s = sx_f.min(sy_f);
+        let si = |v: i32| -> i32 { (v as f32 * sy_f).round() as i32 };
         let sf = |v: f32| -> f32 { v * s };
-        let px1 = 2; // 1 physical pixel after 2x2 SSAA downsample
+        let px1 = (s.round() as i32).max(1);
 
         let art_ver = shared_artwork_version();
         if surf.bg_ver != art_ver || surf.bg_pixels.len() != (w * h * 4) as usize {
@@ -1101,14 +1010,14 @@ mod win_impl {
         let pixels = &mut surf.hi_buf;
         pixels.copy_from_slice(&surf.bg_pixels);
 
-        // Non-gameplay: original frosted dark glass veil (alpha 146) for clear distinction from PL's shared background.
+        // Non-gameplay: frosted dark glass veil (alpha 146) for clear distinction from PLG's shared background.
         // Gameplay: matches PLT's base veil (alpha 96) with no top seam border so PLT + PLM merge into 1 unbroken backdrop!
         let in_game = is_artwork_active();
         let base_veil_a = if in_game { 96 } else { 146 };
         blend_rect(pixels, w, h, 0, 0, w, h, 8, 12, 20, base_veil_a);
         blend_rect(pixels, w, h, 0, h - px1, w, h, 255, 255, 255, 22);
         blend_rect(pixels, w, h, 0, 0, px1, h, 255, 255, 255, 22);
-        blend_rect(pixels, w, h, w - px1, 0, w, h, 255, 255, 255, 26); // Right vertical border separating PLM & PL
+        blend_rect(pixels, w, h, w - px1, 0, w, h, 255, 255, 255, 26); // Right vertical border separating PLM & PLG
 
         let (queue_items, danmaku_items, event_items) = if let Ok(g) = state().lock() {
             (
@@ -1905,6 +1814,14 @@ mod win_impl {
             draw_section_divider(pixels, w, h, si(q_div_1x), px1);
 
             // --- Section 2: 弹幕 (468 .. 1368) ---
+            let bili_snap = crate::bili_open::status_snapshot();
+            let bili_tag = bili_snap.short_plm_tag().unwrap_or_default();
+            let bili_tag_col = match bili_snap.state {
+                crate::bili_open::BiliConnState::Connected => (96, 236, 172, 238),
+                crate::bili_open::BiliConnState::Connecting => (250, 214, 108, 238),
+                crate::bili_open::BiliConnState::Error => (255, 128, 138, 238),
+                crate::bili_open::BiliConnState::Disconnected => muted_tag,
+            };
             draw_section_header(
                 pixels,
                 w,
@@ -1915,8 +1832,8 @@ mod win_impl {
                 (66, 205, 255, 245),
                 false,
                 "弹幕",
-                "",
-                muted_tag,
+                &bili_tag,
+                bili_tag_col,
             );
 
             let dm_y0 = si(q_div_1x + 76);
@@ -2173,6 +2090,357 @@ mod win_impl {
         }
     }
 
+    pub fn hit_test_y(y: i32) -> Option<(u8, String)> {
+        let rows = click_rows().lock().ok()?;
+        for r in rows.iter() {
+            if y >= r.y0 && y <= r.y1 {
+                return Some((r.slot, r.peer_ip.clone()));
+            }
+        }
+        None
+    }
+
+    fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
+        let mut rgba = vec![0u8; bgra.len()];
+        for (dst, src) in rgba.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+        }
+        rgba
+    }
+
+    pub fn run_offscreen_worker() {
+        let mut surf = PlmRasterizer::new();
+        let mut seq: u64 = 0;
+        let mut last_cfg: (u32, u32, bool) = (0, 0, false);
+        loop {
+            let out_w = PLM_OUT_W.load(Ordering::Relaxed).max(64);
+            let out_h = PLM_OUT_H.load(Ordering::Relaxed).max(64);
+            let ssaa_2x = PLM_SSAA_2X.load(Ordering::Relaxed);
+            let cfg = (out_w, out_h, ssaa_2x);
+            let digest = compute_state_digest();
+            if surf.last_digest != digest || last_cfg != cfg {
+                last_cfg = cfg;
+                let out_bytes = (out_w * out_h * 4) as usize;
+                let out_bgra = if ssaa_2x {
+                    let hi_w = (out_w * 2) as i32;
+                    let hi_h = (out_h * 2) as i32;
+                    render_plm(&mut surf, hi_w, hi_h);
+                    let mut out_vec = vec![0u8; out_bytes];
+                    unsafe {
+                        downsample_2x_bgra(
+                            surf.hi_buf.as_ptr(),
+                            out_vec.as_mut_ptr(),
+                            out_w as i32,
+                            out_h as i32,
+                        );
+                    }
+                    out_vec
+                } else {
+                    render_plm(&mut surf, out_w as i32, out_h as i32);
+                    surf.hi_buf.clone()
+                };
+                let out_rgba = bgra_to_rgba(&out_bgra);
+                surf.last_digest = digest;
+                seq = seq.wrapping_add(1).max(1);
+                let cell = LATEST_PLM_FRAME.get_or_init(|| Mutex::new(None));
+                if let Ok(mut g) = cell.lock() {
+                    *g = Some((seq, out_w, out_h, std::sync::Arc::new(out_bgra)));
+                }
+                let rgba_cell = LATEST_PLM_RGBA_FRAME.get_or_init(|| Mutex::new(None));
+                if let Ok(mut g) = rgba_cell.lock() {
+                    *g = Some((seq, out_w, out_h, std::sync::Arc::new(out_rgba)));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win_impl {
+    use super::plm_render::{click_rows, compute_state_digest, render_plm, PlmRasterizer};
+    use super::*;
+    use crate::companion_ui::downsample_2x_bgra;
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    type HWND = *mut c_void;
+    type HDC = *mut c_void;
+    type HGDIOBJ = *mut c_void;
+    type HBITMAP = *mut c_void;
+    type HINSTANCE = *mut c_void;
+    type HICON = *mut c_void;
+    type HCURSOR = *mut c_void;
+    type HBRUSH = *mut c_void;
+    type LRESULT = isize;
+    type WPARAM = usize;
+    type LPARAM = isize;
+
+    const WS_POPUP: u32 = 0x80000000;
+    const WS_VISIBLE: u32 = 0x10000000;
+    const WM_DESTROY: u32 = 0x0002;
+    const WM_PAINT: u32 = 0x000F;
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_SETICON: u32 = 0x0080;
+    const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const HTCAPTION: WPARAM = 2;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const PM_REMOVE: u32 = 0x0001;
+    const SRCCOPY: u32 = 0x00CC0020;
+
+    #[repr(C)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MSG {
+        hwnd: HWND,
+        message: u32,
+        w_param: WPARAM,
+        l_param: LPARAM,
+        time: u32,
+        pt: POINT,
+    }
+
+    #[repr(C)]
+    struct PAINTSTRUCT {
+        hdc: HDC,
+        f_erase: i32,
+        rc_paint: RECT,
+        f_restore: i32,
+        f_inc_update: i32,
+        rgb_reserved: [u8; 32],
+    }
+
+    #[repr(C)]
+    struct WNDCLASSW {
+        style: u32,
+        lpfn_wnd_proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: HINSTANCE,
+        h_icon: HICON,
+        h_cursor: HCURSOR,
+        hbr_background: HBRUSH,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+    }
+
+    #[repr(C)]
+    struct BITMAPINFOHEADER {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct ICONINFO {
+        f_icon: i32,
+        x_hotspot: u32,
+        y_hotspot: u32,
+        hbm_mask: HBITMAP,
+        hbm_color: HBITMAP,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(wc: *const WNDCLASSW) -> u16;
+        fn CreateWindowExW(
+            ex_style: u32,
+            class_name: *const u16,
+            window_name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: HWND,
+            menu: *mut c_void,
+            inst: HINSTANCE,
+            param: *mut c_void,
+        ) -> HWND;
+        fn DefWindowProcW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
+        fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> i32;
+        fn TranslateMessage(msg: *const MSG) -> i32;
+        fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+        fn PostQuitMessage(code: i32);
+        fn DestroyWindow(hwnd: HWND) -> i32;
+        fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
+        fn UpdateWindow(hwnd: HWND) -> i32;
+        fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
+        fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> i32;
+        fn ReleaseCapture() -> i32;
+        fn SendMessageW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
+        fn CreateIconIndirect(info: *const ICONINFO) -> HICON;
+        fn DestroyIcon(icon: HICON) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: HDC) -> HDC;
+        fn DeleteDC(hdc: HDC) -> i32;
+        fn SelectObject(hdc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
+        fn DeleteObject(obj: HGDIOBJ) -> i32;
+        fn GdiFlush() -> i32;
+        fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> HBITMAP;
+        fn BitBlt(
+            dst: HDC,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            src: HDC,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        fn CreateDIBSection(
+            hdc: HDC,
+            bmi: *const BITMAPINFOHEADER,
+            usage: u32,
+            bits: *mut *mut c_void,
+            section: *mut c_void,
+            offset: u32,
+        ) -> HBITMAP;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
+    }
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmFlush() -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe fn build_philive_hicon() -> HICON {
+        let Some((rgba, w, h)) = crate::track_window::get_window_icon_rgba() else {
+            return null_mut();
+        };
+        if rgba.len() < (w * h * 4) as usize {
+            return null_mut();
+        }
+        let bmi = BITMAPINFOHEADER {
+            bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            bi_width: w as i32,
+            bi_height: -(h as i32),
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: 0,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        };
+        let mut bits: *mut c_void = null_mut();
+        let hbm_color = CreateDIBSection(null_mut(), &bmi, 0, &mut bits, null_mut(), 0);
+        if hbm_color.is_null() || bits.is_null() {
+            return null_mut();
+        }
+        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+        for i in 0..(w * h) as usize {
+            dst[i * 4] = rgba[i * 4 + 2];
+            dst[i * 4 + 1] = rgba[i * 4 + 1];
+            dst[i * 4 + 2] = rgba[i * 4];
+            dst[i * 4 + 3] = rgba[i * 4 + 3];
+        }
+        let hbm_mask = CreateBitmap(w as i32, h as i32, 1, 1, null());
+        let ii = ICONINFO {
+            f_icon: 1,
+            x_hotspot: 0,
+            y_hotspot: 0,
+            hbm_mask,
+            hbm_color,
+        };
+        let icon = CreateIconIndirect(&ii);
+        DeleteObject(hbm_color);
+        DeleteObject(hbm_mask);
+        icon
+    }
+
+    struct PlmGdiSurface {
+        out_dc: HDC,
+        out_dib: HBITMAP,
+        out_old: HGDIOBJ,
+        out_bits: *mut u8,
+        rast: PlmRasterizer,
+    }
+
+    impl PlmGdiSurface {
+        unsafe fn new() -> Self {
+            let out_dc = CreateCompatibleDC(null_mut());
+            let bmi = BITMAPINFOHEADER {
+                bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                bi_width: PLM_W,
+                bi_height: -PLM_H,
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: 0,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            };
+            let mut out_bits: *mut c_void = null_mut();
+            let out_dib = CreateDIBSection(out_dc, &bmi, 0, &mut out_bits, null_mut(), 0);
+            let out_old = SelectObject(out_dc, out_dib);
+            Self {
+                out_dc,
+                out_dib,
+                out_old,
+                out_bits: out_bits as *mut u8,
+                rast: PlmRasterizer::new(),
+            }
+        }
+    }
+
+    impl Drop for PlmGdiSurface {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.out_dib.is_null() {
+                    SelectObject(self.out_dc, self.out_old);
+                    DeleteObject(self.out_dib);
+                    DeleteDC(self.out_dc);
+                }
+            }
+        }
+    }
+
+    thread_local! {
+        static SURF: std::cell::RefCell<Option<PlmGdiSurface>> = const { std::cell::RefCell::new(None) };
+    }
+
     unsafe fn paint_frame(hwnd: HWND) {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let hdc = BeginPaint(hwnd, &mut ps);
@@ -2183,7 +2451,7 @@ mod win_impl {
         SURF.with(|cell| {
             let mut guard = cell.borrow_mut();
             if guard.is_none() {
-                *guard = Some(PlmSurface::new());
+                *guard = Some(PlmGdiSurface::new());
             }
             let Some(surf) = guard.as_mut() else {
                 return;
@@ -2192,11 +2460,11 @@ mod win_impl {
                 return;
             }
             let digest = compute_state_digest();
-            if surf.last_digest != digest {
-                render_plm_2x(surf);
-                downsample_2x_bgra(surf.hi_buf.as_ptr(), surf.out_bits, PLM_W, PLM_H);
+            if surf.rast.last_digest != digest {
+                render_plm(&mut surf.rast, PLM_W * 2, PLM_H * 2);
+                downsample_2x_bgra(surf.rast.hi_buf.as_ptr(), surf.out_bits, PLM_W, PLM_H);
                 GdiFlush();
-                surf.last_digest = digest;
+                surf.rast.last_digest = digest;
             }
             BitBlt(hdc, 0, 0, PLM_W, PLM_H, surf.out_dc, 0, 0, SRCCOPY);
         });
@@ -2250,49 +2518,11 @@ mod win_impl {
         }
     }
 
-    pub fn hit_test_y(y: i32) -> Option<(u8, String)> {
-        let rows = click_rows().lock().ok()?;
-        for r in rows.iter() {
-            if y >= r.y0 && y <= r.y1 {
-                return Some((r.slot, r.peer_ip.clone()));
-            }
-        }
-        None
-    }
-
-    pub fn run_offscreen_worker() {
-        unsafe {
-            let mut surf = PlmSurface::new();
-            let out_bytes = (PLM_W * PLM_H * 4) as usize;
-            let mut seq: u64 = 0;
-            loop {
-                let digest = compute_state_digest();
-                if surf.last_digest != digest {
-                    render_plm_2x(&mut surf);
-                    let mut out_vec = vec![0u8; out_bytes];
-                    downsample_2x_bgra(
-                        surf.hi_buf.as_ptr(),
-                        out_vec.as_mut_ptr(),
-                        PLM_W,
-                        PLM_H,
-                    );
-                    surf.last_digest = digest;
-                    seq = seq.wrapping_add(1).max(1);
-                    let cell = LATEST_PLM_FRAME.get_or_init(|| Mutex::new(None));
-                    if let Ok(mut g) = cell.lock() {
-                        *g = Some((seq, std::sync::Arc::new(out_vec)));
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-        }
-    }
-
     pub fn run_window() {
         unsafe {
             let inst = GetModuleHandleW(null());
-            let mut hicon = build_phira_hicon();
-            let class_name = to_wide("PhiraLiveMetadataWindowClass");
+            let mut hicon = build_philive_hicon();
+            let class_name = to_wide("PhiLiveMetadataWindowClass");
             let wc = WNDCLASSW {
                 style: 0,
                 lpfn_wnd_proc: wnd_proc,
@@ -2306,7 +2536,7 @@ mod win_impl {
                 lpsz_class_name: class_name.as_ptr(),
             };
             RegisterClassW(&wc);
-            let title = to_wide("Phira Live Metadata");
+            let title = to_wide("PhiLive Metadata");
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
@@ -2353,7 +2583,7 @@ mod win_impl {
                 }
                 // Late-bind window icon if `track_window::set_window_icon` arrived slightly after open_window()
                 if hicon.is_null() {
-                    hicon = build_phira_hicon();
+                    hicon = build_philive_hicon();
                     if !hicon.is_null() {
                         SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon as isize);
                         SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon as isize);
@@ -2370,5 +2600,105 @@ mod win_impl {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_pl_song_request_variants() {
+        assert_eq!(
+            parse_plr_request("@PL12345"),
+            Some(("#12345".to_string(), String::new()))
+        );
+        assert_eq!(
+            parse_plr_request("  @pl   67890  "),
+            Some(("#67890".to_string(), String::new()))
+        );
+        assert_eq!(
+            parse_plr_request("主播点歌 ＠PL987+Spasmodic"),
+            Some(("#987".to_string(), "Spasmodic".to_string()))
+        );
+        assert_eq!(
+            parse_plr_request("@PL全速向光"),
+            Some((String::new(), "全速向光".to_string()))
+        );
+        assert_eq!(
+            parse_plr_request("@PL12a+NotNumericId"),
+            Some((String::new(), "12a+NotNumericId".to_string()))
+        );
+        assert_eq!(parse_plr_request("@PL"), None);
+        assert_eq!(parse_plr_request("@PL   "), None);
+        assert_eq!(parse_plr_request("普通弹幕不触发点歌"), None);
+    }
+
+    #[test]
+    fn test_plm_dedup_sc_delete_and_clear_plm() {
+        clear_plm();
+        assert!(list_queue_items().is_empty());
+
+        // First @PL request enqueues; duplicate ID or duplicate title is suppressed
+        assert!(ingest_live_event(LiveEvent::Danmaku {
+            user: "U1".to_string(),
+            text: "@PL4242+ Chronostasis".to_string(),
+            guard_level: 0,
+            medal_name: None,
+            medal_level: 0,
+        }));
+        assert!(!ingest_live_event(LiveEvent::Danmaku {
+            user: "U2".to_string(),
+            text: "@PL4242".to_string(),
+            guard_level: 0,
+            medal_name: None,
+            medal_level: 0,
+        }));
+        assert!(!ingest_live_event(LiveEvent::Danmaku {
+            user: "U3".to_string(),
+            text: "@PLchronostasis".to_string(),
+            guard_level: 0,
+            medal_name: None,
+            medal_level: 0,
+        }));
+        assert_eq!(list_queue_items().len(), 1);
+
+        // SuperChat + SuperChatDel
+        ingest_live_event(LiveEvent::SuperChat {
+            user: "SCUser".to_string(),
+            text: "加油".to_string(),
+            price: 50.0,
+            guard_level: 3,
+            medal_name: Some("Phi".to_string()),
+            medal_level: 21,
+            message_id: Some(555001),
+        });
+        assert!(export_feed_snapshot()
+            .danmaku
+            .iter()
+            .any(|d| d.sc_message_id == Some(555001)));
+
+        ingest_live_event(LiveEvent::SuperChatDel {
+            message_ids: vec![555001],
+        });
+        assert!(!export_feed_snapshot()
+            .danmaku
+            .iter()
+            .any(|d| d.sc_message_id == Some(555001)));
+
+        // Gift activity + clear_plm wipes queue, danmaku, and activity feeds
+        ingest_live_event(LiveEvent::Gift {
+            user: "Gifter".to_string(),
+            gift_name: "小心心".to_string(),
+            count: 3,
+            price: Some(15.0),
+        });
+        assert!(!export_feed_snapshot().events.is_empty());
+
+        clear_plm();
+        let after = export_feed_snapshot();
+        assert!(after.queue.is_empty());
+        assert!(after.danmaku.is_empty());
+        assert!(after.events.is_empty());
     }
 }

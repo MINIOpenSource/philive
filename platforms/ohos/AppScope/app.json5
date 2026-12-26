@@ -1,9 +1,9 @@
 {
   app: {
-    bundleName: 'org.minisvc.phira.edm_embeded',
-    vendor: 'example',
+    bundleName: 'org.miniopensource.philive.client',
+    vendor: 'MINI OpenSource',
     versionCode: 1000086,
-    versionName: '0.2.2',
+    versionName: '0.3.0',
     icon: '$media:layered_image',
     label: '$string:app_name',
   },

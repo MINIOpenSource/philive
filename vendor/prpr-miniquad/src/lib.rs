@@ -27,6 +27,17 @@ pub use native::{gl, NativeDisplay};
 
 pub use graphics::GraphicsContext as Context;
 
+pub fn take_dropped_files() -> Vec<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        native::windows::take_dropped_files()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
 pub mod date {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn now() -> f64 {

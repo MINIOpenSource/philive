@@ -1,9 +1,9 @@
-//! Independent native Windows companion window ("Phira Live Tap"):
-//! - Luminous frosted-glass Phigros/Phira editorial aesthetic over real blurred chart illustration
+//! Independent native Windows companion window ("PhiLive Tap"):
+//! - Luminous frosted-glass Phigros/PhiLive editorial aesthetic over real blurred chart illustration
 //! - Center-expanded nonlinear hit-error axis (±80ms Perfect = 70% height, ±80..160ms Good = 30%)
 //! - Live Phigros diamond hit-flash bursts on the playhead + full-width bottom song progress bar
 //! - Exact Perfect & Good Early/Late counts + real-time ACC + real-time Precision Score (STD Score)
-//! - Borderless 1536x200 locked size (draggable), native Phira icon, monitor VSync (DwmFlush)
+//! - Borderless 1536x200 locked size (draggable), native PhiLive icon, monitor VSync (DwmFlush)
 
 use once_cell::sync::OnceCell;
 use std::{
@@ -42,13 +42,9 @@ struct HitFlash {
 
 #[derive(Clone)]
 struct CachedBg {
-    bw: u32,
-    bh: u32,
-    rgb: Vec<u8>,
     tw: u32,
     th: u32,
     thumb_bgra: Vec<u8>,
-    version: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -61,10 +57,6 @@ pub struct TournamentEndingMeta {
 
 #[derive(Clone, Copy)]
 struct EndingSummaryData {
-    score: u32,
-    accuracy: f32,
-    max_combo: u32,
-    num_of_notes: u32,
     counts: [u32; 4],
     early: u32,
     late: u32,
@@ -97,7 +89,7 @@ struct TrackState {
     non_perfect_events: Vec<(f64, u8)>,
     flashes: Vec<HitFlash>,
     counts: [u32; 4],
-    /// Exact Phira JudgeInner per-judgement Early/Late counts (index 0=Perfect, 1=Good, 2=Bad)
+    /// Exact JudgeInner per-judgement Early/Late counts (index 0=Perfect, 1=Good, 2=Bad)
     early_kind: [u32; 4],
     late_kind: [u32; 4],
     /// 32-bin hit timing distribution aligned to nonlinear ms_to_norm(-1..+1)
@@ -130,10 +122,26 @@ static ICON_RGBA: OnceCell<Mutex<Option<(Vec<u8>, u32, u32)>>> = OnceCell::new()
 static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
 static STREAM_ENABLED: AtomicBool = AtomicBool::new(false);
 static OFFSCREEN_WORKER_STARTED: AtomicBool = AtomicBool::new(false);
-static LATEST_PLT_FRAME: OnceCell<Mutex<Option<(u64, std::sync::Arc<Vec<u8>>)>>> = OnceCell::new();
+static PLT_OUT_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3072);
+static PLT_OUT_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(400);
+static PLT_SSAA_2X: AtomicBool = AtomicBool::new(true);
+static LATEST_PLT_FRAME: OnceCell<Mutex<Option<(u64, u32, u32, std::sync::Arc<Vec<u8>>)>>> = OnceCell::new();
+static LATEST_PLT_RGBA_FRAME: OnceCell<Mutex<Option<(u64, u32, u32, std::sync::Arc<Vec<u8>>)>>> = OnceCell::new();
+
+pub fn configure_render_profile(out_w: u32, out_h: u32, ssaa_2x: bool) {
+    PLT_OUT_W.store(out_w.max(64), Ordering::SeqCst);
+    PLT_OUT_H.store(out_h.max(32), Ordering::SeqCst);
+    PLT_SSAA_2X.store(ssaa_2x, Ordering::SeqCst);
+}
 
 pub fn latest_offscreen_bgra() -> Option<(u64, std::sync::Arc<Vec<u8>>)> {
     LATEST_PLT_FRAME
+        .get()
+        .and_then(|c| c.lock().ok().and_then(|g| g.as_ref().map(|(seq, _, _, b)| (*seq, b.clone()))))
+}
+
+pub fn latest_offscreen_rgba() -> Option<(u64, u32, u32, std::sync::Arc<Vec<u8>>)> {
+    LATEST_PLT_RGBA_FRAME
         .get()
         .and_then(|c| c.lock().ok().and_then(|g| g.clone()))
 }
@@ -154,8 +162,8 @@ pub fn toggle_stream() -> bool {
     STREAM_ENABLED.store(next, Ordering::SeqCst);
     if next {
         let _ = std::thread::Builder::new()
-            .name("phira-tap-stream".to_string())
-            .spawn(win32::run_tap_stream);
+            .name("philive-tap-stream".to_string())
+            .spawn(win32_window::run_tap_stream);
     }
     next
 }
@@ -171,100 +179,19 @@ fn state_lock() -> &'static Mutex<TrackState> {
     })
 }
 
-fn box_blur_rgb(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
-    let mut tmp = vec![0u8; w * h * 3];
-    let mut dst = vec![0u8; w * h * 3];
-    for y in 0..h {
-        for x in 0..w {
-            let mut r = 0u32;
-            let mut g = 0u32;
-            let mut b = 0u32;
-            let mut cnt = 0u32;
-            let x0 = x.saturating_sub(radius);
-            let x1 = (x + radius).min(w - 1);
-            for ix in x0..=x1 {
-                let idx = (y * w + ix) * 3;
-                r += src[idx] as u32;
-                g += src[idx + 1] as u32;
-                b += src[idx + 2] as u32;
-                cnt += 1;
-            }
-            let out = (y * w + x) * 3;
-            tmp[out] = (r / cnt) as u8;
-            tmp[out + 1] = (g / cnt) as u8;
-            tmp[out + 2] = (b / cnt) as u8;
-        }
-    }
-    for y in 0..h {
-        let y0 = y.saturating_sub(radius);
-        let y1 = (y + radius).min(h - 1);
-        for x in 0..w {
-            let mut r = 0u32;
-            let mut g = 0u32;
-            let mut b = 0u32;
-            let mut cnt = 0u32;
-            for iy in y0..=y1 {
-                let idx = (iy * w + x) * 3;
-                r += tmp[idx] as u32;
-                g += tmp[idx + 1] as u32;
-                b += tmp[idx + 2] as u32;
-                cnt += 1;
-            }
-            let out = (y * w + x) * 3;
-            dst[out] = (r / cnt) as u8;
-            dst[out + 1] = (g / cnt) as u8;
-            dst[out + 2] = (b / cnt) as u8;
-        }
-    }
-    dst
-}
-
-fn build_blurred_bg(path: &Path, version: u64) -> Option<CachedBg> {
+fn build_blurred_bg(path: &Path, _version: u64) -> Option<CachedBg> {
     let img = image::open(path).ok()?;
-    build_blurred_bg_image(img, version)
+    build_blurred_bg_image(img)
 }
 
-fn build_blurred_bg_bytes(bytes: &[u8], version: u64) -> Option<CachedBg> {
+fn build_blurred_bg_bytes(bytes: &[u8], _version: u64) -> Option<CachedBg> {
     let img = image::load_from_memory(bytes).ok()?;
-    build_blurred_bg_image(img, version)
+    build_blurred_bg_image(img)
 }
 
-fn build_blurred_bg_image(img: image::DynamicImage, version: u64) -> Option<CachedBg> {
+fn build_blurred_bg_image(img: image::DynamicImage) -> Option<CachedBg> {
     let iw = img.width().max(1);
     let ih = img.height().max(1);
-
-    let target_aspect = 7.68f32;
-    let cur_aspect = iw as f32 / ih as f32;
-    let cropped = if cur_aspect < target_aspect {
-        let ch = ((iw as f32 / target_aspect).round() as u32).clamp(1, ih);
-        let cy = (ih - ch) / 2;
-        img.crop_imm(0, cy, iw, ch)
-    } else {
-        let cw = ((ih as f32 * target_aspect).round() as u32).clamp(1, iw);
-        let cx = (iw - cw) / 2;
-        img.crop_imm(cx, 0, cw, ih)
-    };
-
-    let bw = 240u32;
-    let bh = 32u32;
-    let small = cropped
-        .resize_exact(bw, bh, image::imageops::FilterType::Triangle)
-        .to_rgb8();
-    let b1 = box_blur_rgb(small.as_raw(), bw as usize, bh as usize, 6);
-    let b2_pass = box_blur_rgb(&b1, bw as usize, bh as usize, 6);
-    let mut b2 = box_blur_rgb(&b2_pass, bw as usize, bh as usize, 5);
-    // Unified Phira frosted-glass color curve (matches PLM & main PL backdrop)
-    for px in b2.chunks_exact_mut(3) {
-        let rf = px[0] as f32;
-        let gf = px[1] as f32;
-        let bf = px[2] as f32;
-        let luma = 0.299 * rf + 0.587 * gf + 0.114 * bf;
-        let sat = 1.24;
-        let bright = 0.52;
-        px[0] = ((luma + (rf - luma) * sat) * bright).clamp(0.0, 255.0) as u8;
-        px[1] = ((luma + (gf - luma) * sat) * bright).clamp(0.0, 255.0) as u8;
-        px[2] = ((luma + (bf - luma) * sat) * bright).clamp(0.0, 255.0) as u8;
-    }
 
     // Keep full original aspect ratio of chart illustration at 2x SSAA high resolution (144px tall)
     let th = 144u32;
@@ -281,14 +208,42 @@ fn build_blurred_bg_image(img: image::DynamicImage, version: u64) -> Option<Cach
     }
 
     Some(CachedBg {
-        bw,
-        bh,
-        rgb: b2,
         tw,
         th,
         thumb_bgra,
-        version,
     })
+}
+
+pub fn set_chart_cover_bytes(bytes: Option<Vec<u8>>) {
+    std::thread::spawn(move || {
+        crate::companion_ui::update_shared_chart_cover_bytes(bytes.as_deref());
+        let next_ver = if let Ok(mut g) = state_lock().lock() {
+            g.bg_version = g.bg_version.wrapping_add(1).max(2);
+            g.bg_version
+        } else {
+            return;
+        };
+        let bg = bytes.and_then(|b| build_blurred_bg_bytes(&b, next_ver));
+        if let Ok(mut g) = state_lock().lock() {
+            g.chart_bg = bg;
+        }
+    });
+}
+
+pub fn set_preview_cover_bytes(bytes: Option<Vec<u8>>) {
+    std::thread::spawn(move || {
+        crate::companion_ui::update_shared_preview_cover_bytes(bytes.as_deref());
+        let next_ver = if let Ok(mut g) = state_lock().lock() {
+            g.bg_version = g.bg_version.wrapping_add(1).max(2);
+            g.bg_version
+        } else {
+            return;
+        };
+        let bg = bytes.and_then(|b| build_blurred_bg_bytes(&b, next_ver));
+        if let Ok(mut g) = state_lock().lock() {
+            g.preview_bg = bg;
+        }
+    });
 }
 
 pub fn set_chart_cover(cover_path: Option<PathBuf>) {
@@ -482,12 +437,9 @@ pub fn enter_ending_summary(
     crate::companion_ui::notify_artwork_active(true);
     if let Ok(mut g) = state_lock().lock() {
         g.active = true;
+        let _ = (accuracy, max_combo, num_of_notes);
         g.game_score = score;
         g.ending_summary = Some(EndingSummaryData {
-            score,
-            accuracy,
-            max_combo,
-            num_of_notes,
             counts,
             early,
             late,
@@ -510,12 +462,9 @@ pub fn enter_tournament_ending_summary(
     crate::companion_ui::notify_artwork_active(true);
     if let Ok(mut g) = state_lock().lock() {
         g.active = true;
+        let _ = (accuracy, max_combo, num_of_notes);
         g.game_score = score;
         g.ending_summary = Some(EndingSummaryData {
-            score,
-            accuracy,
-            max_combo,
-            num_of_notes,
             counts,
             early,
             late,
@@ -741,18 +690,15 @@ pub fn push_frame(chart_time: f64, game_score: u32, _touches: &[(f32, f32)], jud
     }
 }
 
-#[cfg(not(windows))]
-pub fn start_offscreen_worker() {}
-
-#[cfg(windows)]
 pub fn start_offscreen_worker() {
-    win32::ensure_lyricify_resizer();
+    #[cfg(windows)]
+    win32_window::ensure_lyricify_resizer();
     if OFFSCREEN_WORKER_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let _ = std::thread::Builder::new()
-        .name("phira-plt-offscreen".to_string())
-        .spawn(win32::run_offscreen_worker);
+        .name("philive-plt-offscreen".to_string())
+        .spawn(plt_render::run_offscreen_worker);
 }
 
 #[cfg(not(windows))]
@@ -760,11 +706,11 @@ pub fn open_window() {}
 
 #[cfg(windows)]
 pub fn open_window() {
-    win32::ensure_lyricify_resizer();
+    win32_window::ensure_lyricify_resizer();
     if !WINDOW_OPEN.swap(true, Ordering::SeqCst) {
         let _ = std::thread::Builder::new()
-            .name("phira-live-tap".to_string())
-            .spawn(win32::run_window);
+            .name("philive-tap".to_string())
+            .spawn(win32_window::run_window);
     }
 }
 
@@ -781,119 +727,119 @@ pub fn toggle_window() {
 }
 
 #[cfg(windows)]
-mod win32 {
+pub(super) mod win32 {
     use super::*;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
 
-    type HWND = *mut c_void;
-    type HDC = *mut c_void;
-    type HBRUSH = *mut c_void;
-    type HBITMAP = *mut c_void;
-    type HICON = *mut c_void;
-    type HGDIOBJ = *mut c_void;
-    type HINSTANCE = *mut c_void;
-    type LRESULT = isize;
-    type WPARAM = usize;
-    type LPARAM = isize;
-    type WNDPROC = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+    pub type HWND = *mut c_void;
+    pub type HDC = *mut c_void;
+    pub type HBRUSH = *mut c_void;
+    pub type HBITMAP = *mut c_void;
+    pub type HICON = *mut c_void;
+    pub type HGDIOBJ = *mut c_void;
+    pub type HINSTANCE = *mut c_void;
+    pub type LRESULT = isize;
+    pub type WPARAM = usize;
+    pub type LPARAM = isize;
+    pub type WNDPROC = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
     #[repr(C)]
-    struct WNDCLASSW {
-        style: u32,
-        lpfn_wnd_proc: WNDPROC,
-        cb_cls_extra: i32,
-        cb_wnd_extra: i32,
-        h_instance: HINSTANCE,
-        h_icon: HICON,
-        h_cursor: *mut c_void,
-        hbr_background: HBRUSH,
-        lpsz_menu_name: *const u16,
-        lpsz_class_name: *const u16,
+    pub struct WNDCLASSW {
+        pub style: u32,
+        pub lpfn_wnd_proc: WNDPROC,
+        pub cb_cls_extra: i32,
+        pub cb_wnd_extra: i32,
+        pub h_instance: HINSTANCE,
+        pub h_icon: HICON,
+        pub h_cursor: *mut c_void,
+        pub hbr_background: HBRUSH,
+        pub lpsz_menu_name: *const u16,
+        pub lpsz_class_name: *const u16,
     }
 
     #[repr(C)]
-    struct RECT {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
+    pub struct RECT {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
     }
 
     #[repr(C)]
-    struct POINT {
-        x: i32,
-        y: i32,
+    pub struct POINT {
+        pub x: i32,
+        pub y: i32,
     }
 
     #[repr(C)]
-    struct MSG {
-        hwnd: HWND,
-        message: u32,
-        w_param: WPARAM,
-        l_param: LPARAM,
-        time: u32,
-        pt: POINT,
+    pub struct MSG {
+        pub hwnd: HWND,
+        pub message: u32,
+        pub w_param: WPARAM,
+        pub l_param: LPARAM,
+        pub time: u32,
+        pub pt: POINT,
     }
 
     #[repr(C)]
-    struct PAINTSTRUCT {
-        hdc: HDC,
-        f_erase: i32,
-        rc_paint: RECT,
-        f_restore: i32,
-        f_inc_update: i32,
-        rgb_reserved: [u8; 32],
+    pub struct PAINTSTRUCT {
+        pub hdc: HDC,
+        pub f_erase: i32,
+        pub rc_paint: RECT,
+        pub f_restore: i32,
+        pub f_inc_update: i32,
+        pub rgb_reserved: [u8; 32],
     }
 
     #[repr(C)]
-    struct BITMAPINFOHEADER {
-        bi_size: u32,
-        bi_width: i32,
-        bi_height: i32,
-        bi_planes: u16,
-        bi_bit_count: u16,
-        bi_compression: u32,
-        bi_size_image: u32,
-        bi_x_pels_per_meter: i32,
-        bi_y_pels_per_meter: i32,
-        bi_clr_used: u32,
-        bi_clr_important: u32,
+    pub struct BITMAPINFOHEADER {
+        pub bi_size: u32,
+        pub bi_width: i32,
+        pub bi_height: i32,
+        pub bi_planes: u16,
+        pub bi_bit_count: u16,
+        pub bi_compression: u32,
+        pub bi_size_image: u32,
+        pub bi_x_pels_per_meter: i32,
+        pub bi_y_pels_per_meter: i32,
+        pub bi_clr_used: u32,
+        pub bi_clr_important: u32,
     }
 
     #[repr(C)]
-    struct ICONINFO {
-        f_icon: i32,
-        x_hotspot: u32,
-        y_hotspot: u32,
-        hbm_mask: HBITMAP,
-        hbm_color: HBITMAP,
+    pub struct ICONINFO {
+        pub f_icon: i32,
+        pub x_hotspot: u32,
+        pub y_hotspot: u32,
+        pub hbm_mask: HBITMAP,
+        pub hbm_color: HBITMAP,
     }
 
-    const WM_DESTROY: u32 = 0x0002;
-    const WM_PAINT: u32 = 0x000F;
-    const WM_CLOSE: u32 = 0x0010;
-    const WM_ERASEBKGND: u32 = 0x0014;
-    const WM_SETICON: u32 = 0x0080;
-    const WM_NCHITTEST: u32 = 0x0084;
-    const HTCAPTION: LRESULT = 2;
-    const ICON_SMALL: usize = 0;
-    const ICON_BIG: usize = 1;
-    const WS_POPUP: u32 = 0x80000000;
-    const WS_VISIBLE: u32 = 0x10000000;
-    const SRCCOPY: u32 = 0x00CC0020;
-    const PM_REMOVE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SW_RESTORE: i32 = 9;
+    pub const WM_DESTROY: u32 = 0x0002;
+    pub const WM_PAINT: u32 = 0x000F;
+    pub const WM_CLOSE: u32 = 0x0010;
+    pub const WM_ERASEBKGND: u32 = 0x0014;
+    pub const WM_SETICON: u32 = 0x0080;
+    pub const WM_NCHITTEST: u32 = 0x0084;
+    pub const HTCAPTION: LRESULT = 2;
+    pub const ICON_SMALL: usize = 0;
+    pub const ICON_BIG: usize = 1;
+    pub const WS_POPUP: u32 = 0x80000000;
+    pub const WS_VISIBLE: u32 = 0x10000000;
+    pub const SRCCOPY: u32 = 0x00CC0020;
+    pub const PM_REMOVE: u32 = 0x0001;
+    pub const SWP_NOMOVE: u32 = 0x0002;
+    pub const SWP_NOZORDER: u32 = 0x0004;
+    pub const SWP_NOACTIVATE: u32 = 0x0010;
+    pub const SW_RESTORE: i32 = 9;
 
-    type WndEnumProc = unsafe extern "system" fn(HWND, LPARAM) -> i32;
+    pub type WndEnumProc = unsafe extern "system" fn(HWND, LPARAM) -> i32;
 
     #[link(name = "user32")]
     extern "system" {
-        fn RegisterClassW(wc: *const WNDCLASSW) -> u16;
-        fn CreateWindowExW(
+        pub fn RegisterClassW(wc: *const WNDCLASSW) -> u16;
+        pub fn CreateWindowExW(
             ex_style: u32,
             class_name: *const u16,
             window_name: *const u16,
@@ -907,27 +853,26 @@ mod win32 {
             inst: HINSTANCE,
             param: *mut c_void,
         ) -> HWND;
-        fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> i32;
-        fn TranslateMessage(msg: *const MSG) -> i32;
-        fn DispatchMessageW(msg: *const MSG) -> LRESULT;
-        fn DefWindowProcW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
-        fn SendMessageW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
-        fn PostQuitMessage(code: i32);
-        fn DestroyWindow(hwnd: HWND) -> i32;
-        fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
-        fn UpdateWindow(hwnd: HWND) -> i32;
-        fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
-        fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
-        fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> i32;
-        fn CreateIconIndirect(info: *const ICONINFO) -> HICON;
-        fn DestroyIcon(icon: HICON) -> i32;
-        fn EnumWindows(cb: WndEnumProc, lparam: LPARAM) -> i32;
-        fn IsWindowVisible(hwnd: HWND) -> i32;
-        fn IsIconic(hwnd: HWND) -> i32;
-        fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
-        fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max_count: i32) -> i32;
-        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
-        fn SetWindowPos(
+        pub fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> i32;
+        pub fn TranslateMessage(msg: *const MSG) -> i32;
+        pub fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+        pub fn DefWindowProcW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
+        pub fn SendMessageW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
+        pub fn PostQuitMessage(code: i32);
+        pub fn DestroyWindow(hwnd: HWND) -> i32;
+        pub fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
+        pub fn UpdateWindow(hwnd: HWND) -> i32;
+        pub fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        pub fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
+        pub fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> i32;
+        pub fn CreateIconIndirect(info: *const ICONINFO) -> HICON;
+        pub fn DestroyIcon(icon: HICON) -> i32;
+        pub fn EnumWindows(cb: WndEnumProc, lparam: LPARAM) -> i32;
+        pub fn IsWindowVisible(hwnd: HWND) -> i32;
+        pub fn IsIconic(hwnd: HWND) -> i32;
+        pub fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
+        pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        pub fn SetWindowPos(
             hwnd: HWND,
             insert_after: HWND,
             x: i32,
@@ -940,9 +885,9 @@ mod win32 {
 
     #[link(name = "gdi32")]
     extern "system" {
-        fn CreateCompatibleDC(hdc: HDC) -> HDC;
-        fn DeleteDC(hdc: HDC) -> i32;
-        fn CreateDIBSection(
+        pub fn CreateCompatibleDC(hdc: HDC) -> HDC;
+        pub fn DeleteDC(hdc: HDC) -> i32;
+        pub fn CreateDIBSection(
             hdc: HDC,
             bmi: *const BITMAPINFOHEADER,
             usage: u32,
@@ -950,11 +895,11 @@ mod win32 {
             section: *mut c_void,
             offset: u32,
         ) -> HBITMAP;
-        fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> HBITMAP;
-        fn SelectObject(hdc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
-        fn DeleteObject(obj: HGDIOBJ) -> i32;
-        fn GdiFlush() -> i32;
-        fn BitBlt(
+        pub fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> HBITMAP;
+        pub fn SelectObject(hdc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
+        pub fn DeleteObject(obj: HGDIOBJ) -> i32;
+        pub fn GdiFlush() -> i32;
+        pub fn BitBlt(
             dst: HDC,
             x: i32,
             y: i32,
@@ -969,19 +914,19 @@ mod win32 {
 
     #[link(name = "dwmapi")]
     extern "system" {
-        fn DwmFlush() -> i32;
+        pub fn DwmFlush() -> i32;
     }
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
+        pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     }
 
-    fn to_wide(s: &str) -> Vec<u16> {
+    pub fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    unsafe fn build_phira_hicon() -> HICON {
+    pub unsafe fn build_philive_hicon() -> HICON {
         let icon_opt = ICON_RGBA.get().and_then(|c| c.lock().ok().and_then(|g| g.clone()));
         let Some((rgba, w, h)) = icon_opt else {
             return null_mut();
@@ -1027,6 +972,10 @@ mod win32 {
         DeleteObject(hbm_mask);
         icon
     }
+}
+
+mod plt_render {
+    use super::*;
 
     fn blend_rect(buf: &mut [u8], w: i32, h: i32, l: i32, t: i32, r: i32, b: i32, cr: u8, cg: u8, cb: u8, alpha: u8) {
         let x0 = l.clamp(0, w) as usize;
@@ -1222,53 +1171,6 @@ mod win32 {
         }
     }
 
-    fn blit_blurred_bg(buf: &mut [u8], w: i32, h: i32, bg: Option<&CachedBg>) {
-        let wu = w as usize;
-        let hu = h as usize;
-        if let Some(bg) = bg {
-            let bw = bg.bw as usize;
-            let bh = bg.bh as usize;
-            let src = &bg.rgb;
-            for y in 0..hu {
-                let fy = (y as f32 / hu.max(1) as f32) * (bh - 1) as f32;
-                let y0 = fy as usize;
-                let y1 = (y0 + 1).min(bh - 1);
-                let ty = ((fy - y0 as f32) * 256.0) as u32;
-                let ity = 256 - ty;
-                let row = y * wu * 4;
-                for x in 0..wu {
-                    let fx = (x as f32 / wu.max(1) as f32) * (bw - 1) as f32;
-                    let x0 = fx as usize;
-                    let x1 = (x0 + 1).min(bw - 1);
-                    let tx = ((fx - x0 as f32) * 256.0) as u32;
-                    let itx = 256 - tx;
-
-                    let i00 = (y0 * bw + x0) * 3;
-                    let i10 = (y0 * bw + x1) * 3;
-                    let i01 = (y1 * bw + x0) * 3;
-                    let i11 = (y1 * bw + x1) * 3;
-
-                    let r = ((src[i00] as u32 * itx + src[i10] as u32 * tx) * ity
-                        + (src[i01] as u32 * itx + src[i11] as u32 * tx) * ty)
-                        >> 16;
-                    let g = ((src[i00 + 1] as u32 * itx + src[i10 + 1] as u32 * tx) * ity
-                        + (src[i01 + 1] as u32 * itx + src[i11 + 1] as u32 * tx) * ty)
-                        >> 16;
-                    let b = ((src[i00 + 2] as u32 * itx + src[i10 + 2] as u32 * tx) * ity
-                        + (src[i01 + 2] as u32 * itx + src[i11 + 2] as u32 * tx) * ty)
-                        >> 16;
-                    let out = row + x * 4;
-                    buf[out] = b as u8;
-                    buf[out + 1] = g as u8;
-                    buf[out + 2] = r as u8;
-                    buf[out + 3] = 255;
-                }
-            }
-        } else {
-            blend_rect(buf, w, h, 0, 0, w, h, 14, 18, 28, 255);
-        }
-    }
-
     fn blit_thumb_aspect(buf: &mut [u8], w: i32, h: i32, dx: i32, dy: i32, dw: i32, dh: i32, bg: &CachedBg) {
         crate::companion_ui::blit_bgra_scaled(buf, w, h, dx, dy, dw, dh, &bg.thumb_bgra, bg.tw, bg.th);
     }
@@ -1332,92 +1234,36 @@ mod win32 {
         format!("{}:{:05.2}", mins, rem)
     }
 
-    struct SurfaceCache {
-        w: i32,
-        h: i32,
-        mem_dc: HDC,
-        dib: HBITMAP,
-        old_bmp: HGDIOBJ,
-        bits: *mut u8,
-        bg_ver: u64,
-        bg_pixels: Vec<u8>,
-        thumb: Option<(u32, u32, Vec<u8>)>,
+    #[derive(Default)]
+    pub(super) struct PltRasterBuffer {
+        pub(super) w: i32,
+        pub(super) h: i32,
+        pub(super) buf: Vec<u8>,
+        pub(super) bg_ver: u64,
+        pub(super) bg_pixels: Vec<u8>,
+        pub(super) thumb: Option<(u32, u32, Vec<u8>)>,
     }
 
-    impl SurfaceCache {
-        unsafe fn ensure(&mut self, w: i32, h: i32) {
-            if self.w == w && self.h == h && !self.dib.is_null() {
-                return;
-            }
-            self.destroy();
-            let mem_dc = CreateCompatibleDC(null_mut());
-            let bmi = BITMAPINFOHEADER {
-                bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                bi_width: w,
-                bi_height: -h,
-                bi_planes: 1,
-                bi_bit_count: 32,
-                bi_compression: 0,
-                bi_size_image: 0,
-                bi_x_pels_per_meter: 0,
-                bi_y_pels_per_meter: 0,
-                bi_clr_used: 0,
-                bi_clr_important: 0,
-            };
-            let mut bits: *mut c_void = null_mut();
-            let dib = CreateDIBSection(mem_dc, &bmi, 0, &mut bits, null_mut(), 0);
-            let old_bmp = SelectObject(mem_dc, dib);
-            self.w = w;
-            self.h = h;
-            self.mem_dc = mem_dc;
-            self.dib = dib;
-            self.old_bmp = old_bmp;
-            self.bits = bits as *mut u8;
-            self.bg_ver = u64::MAX;
-            self.bg_pixels = vec![0u8; (w * h * 4) as usize];
-            self.thumb = None;
-        }
-
-        unsafe fn destroy(&mut self) {
-            if !self.dib.is_null() {
-                SelectObject(self.mem_dc, self.old_bmp);
-                DeleteObject(self.dib);
-                DeleteDC(self.mem_dc);
-                self.dib = null_mut();
-                self.mem_dc = null_mut();
-                self.bits = null_mut();
+    impl PltRasterBuffer {
+        pub(super) fn ensure(&mut self, w: i32, h: i32) {
+            let need = (w.max(0) as usize) * (h.max(0) as usize) * 4;
+            if self.w != w || self.h != h || self.buf.len() != need {
+                self.w = w;
+                self.h = h;
+                self.buf.resize(need, 0);
+                self.bg_ver = u64::MAX;
+                self.bg_pixels = vec![0u8; need];
+                self.thumb = None;
             }
         }
     }
 
-    impl Default for SurfaceCache {
-        fn default() -> Self {
-            Self {
-                w: 0,
-                h: 0,
-                mem_dc: null_mut(),
-                dib: null_mut(),
-                old_bmp: null_mut(),
-                bits: null_mut(),
-                bg_ver: u64::MAX,
-                bg_pixels: Vec::new(),
-                thumb: None,
-            }
-        }
-    }
-
-    impl Drop for SurfaceCache {
-        fn drop(&mut self) {
-            unsafe { self.destroy() };
-        }
-    }
-
-    unsafe fn render_into_surface(surf: &mut SurfaceCache, w: i32, h: i32) {
+    pub(super) fn render_into_buffer(surf: &mut PltRasterBuffer, w: i32, h: i32) {
         if w <= 20 || h <= 20 {
             return;
         }
         surf.ensure(w, h);
-        if surf.bits.is_null() {
+        if surf.buf.is_empty() {
             return;
         }
 
@@ -1516,7 +1362,7 @@ mod win32 {
         };
 
         // Sample PLT's exact top slice [0..3072, 0..400] from the shared 3072x2160 blurred canvas
-        // so in idle mode PL+PLT+PLM share one seamless background, and in gameplay PLT+PLM merge seamlessly!
+        // so in idle mode PLG+PLT+PLM share one seamless background, and in gameplay PLT+PLM merge seamlessly!
         let cur_ver = crate::companion_ui::shared_artwork_version();
         if surf.bg_ver != cur_ver || surf.bg_pixels.len() != (w * h * 4) as usize {
             let (ver, bg, thumb) = crate::companion_ui::sample_shared_canvas_bgra(
@@ -1531,8 +1377,7 @@ mod win32 {
             surf.thumb = thumb;
             surf.bg_ver = ver;
         }
-        let byte_len = (w * h * 4) as usize;
-        let pixels = std::slice::from_raw_parts_mut(surf.bits, byte_len);
+        let pixels = &mut surf.buf[..];
         pixels.copy_from_slice(&surf.bg_pixels);
 
         let sh = (h as f32 / 200.0).clamp(0.6, 8.0);
@@ -1557,7 +1402,7 @@ mod win32 {
             blend_rect(pixels, w, h, 0, 0, w, px1, 255, 255, 255, 28);
             blend_rect(pixels, w, h, 0, h - px1, w, h, 255, 255, 255, 22);
 
-            // Dedicated Non-Redundant Tournament Pre-Match Data UI (Song identity lives exclusively on PL below!)
+            // Dedicated Non-Redundant Tournament Pre-Match Data UI (Song identity lives exclusively on PLG below!)
             if crate::mirror::host_tournament_mode() {
                 if let Some(brief) = crate::mirror::get_tournament_chart_briefing() {
                     let cx = w / 2;
@@ -1828,7 +1673,7 @@ mod win32 {
 
             let title_px = sx(23.0) as f32;
             let sub_px = sx(14.5) as f32;
-            let title_str = "Phira Live Tap";
+            let title_str = "PhiLive Tap";
             let title_w = measure_text_px(FontRole::Bold, title_px, title_str, false);
 
             let (status_str, status_rgba, status_tag) = if crate::mirror::host_tournament_mode() {
@@ -2437,7 +2282,7 @@ mod win32 {
         // ===== ACTIVE GAMEPLAY: Base frosted veil matches PLM (alpha 96) so PLT & PLM merge into 1 unbroken background! =====
         blend_rect(pixels, w, h, 0, 0, w, h, 8, 12, 20, 96);
 
-        // ===== HEADER BAR (Refined Frosted Glass, Zero Overlap, Phira Fonts) =====
+        // ===== HEADER BAR (Refined Frosted Glass, Zero Overlap, PhiLive Fonts) =====
         let header_h = (h as f32 * 0.20).round().max(36.0) as i32;
         let pad_x = sx(18.0);
         blend_rect(pixels, w, h, 0, 0, w, header_h, 7, 10, 18, 104);
@@ -2817,7 +2662,7 @@ mod win32 {
             245,
         );
 
-        // ===== AUTHENTIC PHIRA / PHIGROS TYPOGRAPHY (ZERO OVERLAP, REFINED HIERARCHY) =====
+        // ===== AUTHENTIC PHILIVE / PHIGROS TYPOGRAPHY (ZERO OVERLAP, REFINED HIERARCHY) =====
         let header_cy = header_h as f32 * 0.50;
         let val_px = sx(17.5) as f32;
         let lbl_px = sx(12.0) as f32;
@@ -3166,9 +3011,151 @@ mod win32 {
         }
     }
 
+    fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
+        let mut rgba = vec![0u8; bgra.len()];
+        for (dst, src) in rgba.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+        }
+        rgba
+    }
+
+    pub fn run_offscreen_worker() {
+        let mut hi_surf = PltRasterBuffer::default();
+        let mut seq: u64 = 0;
+
+        loop {
+            let tick = Instant::now();
+            let out_w = PLT_OUT_W.load(Ordering::Relaxed).max(64);
+            let out_h = PLT_OUT_H.load(Ordering::Relaxed).max(32);
+            let ssaa_2x = PLT_SSAA_2X.load(Ordering::Relaxed);
+            let is_active = state_lock().lock().map(|g| g.active).unwrap_or(false);
+            let out_bgra = if ssaa_2x {
+                let hi_w = (out_w * 2) as i32;
+                let hi_h = (out_h * 2) as i32;
+                let out_bytes = (out_w * out_h * 4) as usize;
+                let mut out_vec = vec![0u8; out_bytes];
+                render_into_buffer(&mut hi_surf, hi_w, hi_h);
+                unsafe {
+                    crate::companion_ui::downsample_2x_bgra(
+                        hi_surf.buf.as_ptr(),
+                        out_vec.as_mut_ptr(),
+                        out_w as i32,
+                        out_h as i32,
+                    );
+                }
+                out_vec
+            } else {
+                render_into_buffer(&mut hi_surf, out_w as i32, out_h as i32);
+                hi_surf.buf.clone()
+            };
+            let out_rgba = bgra_to_rgba(&out_bgra);
+            seq = seq.wrapping_add(1).max(1);
+            let cell = LATEST_PLT_FRAME.get_or_init(|| Mutex::new(None));
+            if let Ok(mut g) = cell.lock() {
+                *g = Some((seq, out_w, out_h, std::sync::Arc::new(out_bgra)));
+            }
+            let rgba_cell = LATEST_PLT_RGBA_FRAME.get_or_init(|| Mutex::new(None));
+            if let Ok(mut g) = rgba_cell.lock() {
+                *g = Some((seq, out_w, out_h, std::sync::Arc::new(out_rgba)));
+            }
+            let target_dt = if is_active {
+                std::time::Duration::from_micros(16_667) // 60 FPS during active gameplay
+            } else {
+                std::time::Duration::from_millis(50) // 20 FPS breathing idle state
+            };
+            let elapsed = tick.elapsed();
+            if elapsed < target_dt {
+                std::thread::sleep(target_dt - elapsed);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win32_window {
+    use super::plt_render::{render_into_buffer, PltRasterBuffer};
+    use super::win32::*;
+    use super::*;
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    struct GdiOutSurface {
+        w: i32,
+        h: i32,
+        mem_dc: HDC,
+        dib: HBITMAP,
+        old_bmp: HGDIOBJ,
+        bits: *mut u8,
+    }
+
+    impl Default for GdiOutSurface {
+        fn default() -> Self {
+            Self {
+                w: 0,
+                h: 0,
+                mem_dc: null_mut(),
+                dib: null_mut(),
+                old_bmp: null_mut(),
+                bits: null_mut(),
+            }
+        }
+    }
+
+    impl GdiOutSurface {
+        unsafe fn ensure(&mut self, w: i32, h: i32) {
+            if self.w == w && self.h == h && !self.dib.is_null() {
+                return;
+            }
+            self.destroy();
+            let mem_dc = CreateCompatibleDC(null_mut());
+            let bmi = BITMAPINFOHEADER {
+                bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                bi_width: w,
+                bi_height: -h,
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: 0,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            };
+            let mut bits: *mut c_void = null_mut();
+            let dib = CreateDIBSection(mem_dc, &bmi, 0, &mut bits, null_mut(), 0);
+            let old_bmp = SelectObject(mem_dc, dib);
+            self.w = w;
+            self.h = h;
+            self.mem_dc = mem_dc;
+            self.dib = dib;
+            self.old_bmp = old_bmp;
+            self.bits = bits as *mut u8;
+        }
+
+        unsafe fn destroy(&mut self) {
+            if !self.dib.is_null() {
+                SelectObject(self.mem_dc, self.old_bmp);
+                DeleteObject(self.dib);
+                DeleteDC(self.mem_dc);
+                self.dib = null_mut();
+                self.mem_dc = null_mut();
+                self.bits = null_mut();
+            }
+        }
+    }
+
+    impl Drop for GdiOutSurface {
+        fn drop(&mut self) {
+            unsafe { self.destroy() };
+        }
+    }
+
     thread_local! {
-        static WIN_SURF: std::cell::RefCell<(SurfaceCache, SurfaceCache)> =
-            std::cell::RefCell::new((SurfaceCache::default(), SurfaceCache::default()));
+        static WIN_SURF: std::cell::RefCell<(PltRasterBuffer, GdiOutSurface)> =
+            std::cell::RefCell::new((PltRasterBuffer::default(), GdiOutSurface::default()));
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -3195,11 +3182,11 @@ mod win32 {
                 WIN_SURF.with(|s| {
                     let (hi_surf, out_surf) = &mut *s.borrow_mut();
                     if w > 20 && h > 20 {
-                        render_into_surface(hi_surf, w * 2, h * 2);
+                        render_into_buffer(hi_surf, w * 2, h * 2);
                         GdiFlush();
                         out_surf.ensure(w, h);
-                        if !hi_surf.bits.is_null() && !out_surf.bits.is_null() {
-                            crate::companion_ui::downsample_2x_bgra(hi_surf.bits, out_surf.bits, w, h);
+                        if !hi_surf.buf.is_empty() && !out_surf.bits.is_null() {
+                            crate::companion_ui::downsample_2x_bgra(hi_surf.buf.as_ptr(), out_surf.bits, w, h);
                             BitBlt(hdc, 0, 0, w, h, out_surf.mem_dc, 0, 0, SRCCOPY);
                         }
                     }
@@ -3218,47 +3205,6 @@ mod win32 {
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
-        }
-    }
-
-    pub fn run_offscreen_worker() {
-        let out_w: i32 = 3072;
-        let out_h: i32 = 400;
-        let hi_w: i32 = out_w * 2;
-        let hi_h: i32 = out_h * 2;
-        let out_bytes = (out_w * out_h * 4) as usize;
-        let mut hi_surf = SurfaceCache::default();
-        let mut seq: u64 = 0;
-
-        loop {
-            let tick = Instant::now();
-            let is_active = state_lock().lock().map(|g| g.active).unwrap_or(false);
-            let mut out_vec = vec![0u8; out_bytes];
-            unsafe {
-                render_into_surface(&mut hi_surf, hi_w, hi_h);
-                if !hi_surf.bits.is_null() {
-                    crate::companion_ui::downsample_2x_bgra(
-                        hi_surf.bits,
-                        out_vec.as_mut_ptr(),
-                        out_w,
-                        out_h,
-                    );
-                }
-            }
-            seq = seq.wrapping_add(1).max(1);
-            let cell = LATEST_PLT_FRAME.get_or_init(|| Mutex::new(None));
-            if let Ok(mut g) = cell.lock() {
-                *g = Some((seq, std::sync::Arc::new(out_vec)));
-            }
-            let target_dt = if is_active {
-                std::time::Duration::from_micros(16_667) // 60 FPS during active gameplay
-            } else {
-                std::time::Duration::from_millis(50) // 20 FPS breathing idle state
-            };
-            let elapsed = tick.elapsed();
-            if elapsed < target_dt {
-                std::thread::sleep(target_dt - elapsed);
-            }
         }
     }
 
@@ -3327,20 +3273,14 @@ mod win32 {
             return;
         };
 
-        let mut surf = SurfaceCache::default();
-        let byte_len = (w * h * 4) as usize;
+        let mut surf = PltRasterBuffer::default();
         let frame_dur = std::time::Duration::from_secs_f64(1.0 / fps as f64);
 
         while STREAM_ENABLED.load(Ordering::Relaxed) {
             let tick_start = std::time::Instant::now();
-            unsafe {
-                render_into_surface(&mut surf, w, h);
-                if !surf.bits.is_null() {
-                    let slice = std::slice::from_raw_parts(surf.bits, byte_len);
-                    if stdin.write_all(slice).is_err() {
-                        break;
-                    }
-                }
+            render_into_buffer(&mut surf, w, h);
+            if !surf.buf.is_empty() && stdin.write_all(&surf.buf).is_err() {
+                break;
             }
             let elapsed = tick_start.elapsed();
             if elapsed < frame_dur {
@@ -3355,19 +3295,52 @@ mod win32 {
 
     static LYRICIFY_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowThreadProcessId(hwnd: HWND, lpdw_process_id: *mut u32) -> u32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut std::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            h_process: *mut std::ffi::c_void,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    }
+
+    unsafe fn is_lyricify_lite_process(hwnd: HWND) -> bool {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if hproc.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(hproc, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(hproc);
+        if !ok || len == 0 {
+            return false;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe = full.rsplit(['\\', '/']).next().unwrap_or("");
+        exe.eq_ignore_ascii_case("Lyricify Lite.exe")
+    }
+
     unsafe extern "system" fn enum_lyricify_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
         if IsWindowVisible(hwnd) == 0 {
             return 1;
         }
-        let mut buf = [0u16; 256];
-        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        if len > 0 {
-            let title = String::from_utf16_lossy(&buf[..len as usize]);
-            let lower = title.to_ascii_lowercase();
-            if lower.contains("lyricify") {
-                let found = &mut *(lparam as *mut Vec<usize>);
-                found.push(hwnd as usize);
-            }
+        if is_lyricify_lite_process(hwnd) {
+            let found = &mut *(lparam as *mut Vec<usize>);
+            found.push(hwnd as usize);
         }
         1
     }
@@ -3379,7 +3352,7 @@ mod win32 {
             return;
         }
         let _ = std::thread::Builder::new()
-            .name("phira-lyricify-resizer".to_string())
+            .name("philive-lyricify-resizer".to_string())
             .spawn(|| {
                 let mut resized: std::collections::HashSet<usize> = std::collections::HashSet::new();
                 loop {
@@ -3425,8 +3398,8 @@ mod win32 {
     pub fn run_window() {
         unsafe {
             let inst = GetModuleHandleW(null());
-            let hicon = build_phira_hicon();
-            let class_name = to_wide("PhiraLiveTapWindowClass");
+            let hicon = build_philive_hicon();
+            let class_name = to_wide("PhiLiveTapWindowClass");
             let wc = WNDCLASSW {
                 style: 0,
                 lpfn_wnd_proc: wnd_proc,
@@ -3440,7 +3413,7 @@ mod win32 {
                 lpsz_class_name: class_name.as_ptr(),
             };
             RegisterClassW(&wc);
-            let title = to_wide("Phira Live Tap");
+            let title = to_wide("PhiLive Tap");
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),

@@ -1,4 +1,4 @@
-//! Standalone TCP Network Environment Impairment Proxy for Phira Live (`PLC <-> NetChaos <-> PLS`).
+//! Standalone TCP Network Environment Impairment Proxy for PhiLive (`PLC <-> NetChaos <-> PLS`).
 //!
 //! Usage example:
 //!   cargo run -p prpr --example net_chaos_proxy -- --listen 127.0.0.1:29583 --target 127.0.0.1:29483 \
@@ -117,7 +117,7 @@ fn parse_args() -> ProxyConfig {
             }
             ("--help" | "-h", _) => {
                 println!(
-                    "Phira Live Network Chaos Proxy\n\
+                    "PhiLive Network Chaos Proxy\n\
                      Options:\n\
                        --listen <ip:port>        Proxy listen address (default 127.0.0.1:29583)\n\
                        --target <ip:port>        PLS target address (default 127.0.0.1:29483)\n\
