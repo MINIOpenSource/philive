@@ -184,7 +184,7 @@ jobs:
   rust-ios:
     name: Rust Suite (iOS Device & Simulator)
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -227,6 +227,25 @@ jobs:
           IPHONEOS_DEPLOYMENT_TARGET: '13.0'
         run: |
           set -euo pipefail
+          cat <<'EOF' > /tmp/ios-sim-clang.sh
+          #!/usr/bin/env bash
+          exec xcrun -sdk iphonesimulator clang -target x86_64-apple-ios13.0-simulator "$@"
+          EOF
+          cat <<'EOF' > /tmp/ios-sim-clangxx.sh
+          #!/usr/bin/env bash
+          exec xcrun -sdk iphonesimulator clang++ -target x86_64-apple-ios13.0-simulator "$@"
+          EOF
+          chmod +x /tmp/ios-sim-clang.sh /tmp/ios-sim-clangxx.sh
+
+          export CC_x86_64_apple_ios=/tmp/ios-sim-clang.sh
+          export CXX_x86_64_apple_ios=/tmp/ios-sim-clangxx.sh
+
+          # Compile all Simulator test binaries first without running Simulator background daemons
+          cargo test --no-run --target x86_64-apple-ios -p prpr --no-default-features --features "client log" --lib
+          cargo test --no-run --target x86_64-apple-ios -p prpr --no-default-features --features "client log" --test l10n
+          cargo test --no-run --target x86_64-apple-ios -p prpr-l10n
+          cargo test --no-run --target x86_64-apple-ios -p philive --lib --tests
+
           UDID="$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           data = json.load(sys.stdin)
@@ -241,27 +260,22 @@ jobs:
             echo "No available iOS Simulator device found on runner" >&2
             exit 1
           fi
-          echo "Booting iOS Simulator $UDID..."
+          echo "Booting iOS Simulator launchd ($UDID)..."
           xcrun simctl boot "$UDID" || true
           trap 'xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true' EXIT
-          xcrun simctl bootstatus "$UDID" -b
+          for _ in $(seq 1 30); do
+            if xcrun simctl spawn "$UDID" /bin/echo sim_ready >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
 
-          cat <<'EOF' > /tmp/ios-sim-clang.sh
-          #!/usr/bin/env bash
-          exec xcrun -sdk iphonesimulator clang -target x86_64-apple-ios13.0-simulator "$@"
-          EOF
-          cat <<'EOF' > /tmp/ios-sim-clangxx.sh
-          #!/usr/bin/env bash
-          exec xcrun -sdk iphonesimulator clang++ -target x86_64-apple-ios13.0-simulator "$@"
-          EOF
           cat <<EOF > /tmp/ios-sim-runner.sh
           #!/usr/bin/env bash
           exec xcrun simctl spawn "$UDID" "\$@"
           EOF
-          chmod +x /tmp/ios-sim-clang.sh /tmp/ios-sim-clangxx.sh /tmp/ios-sim-runner.sh
+          chmod +x /tmp/ios-sim-runner.sh
 
-          export CC_x86_64_apple_ios=/tmp/ios-sim-clang.sh
-          export CXX_x86_64_apple_ios=/tmp/ios-sim-clangxx.sh
           export CARGO_TARGET_X86_64_APPLE_IOS_RUNNER=/tmp/ios-sim-runner.sh
           export SIMCTL_CHILD_TMPDIR=/tmp
 
