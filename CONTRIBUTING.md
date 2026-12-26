@@ -13,7 +13,7 @@
 
 ## 测试要求
 
-提交前需在本地通过以下检查（CI 将在 Windows、Linux 与 macOS 三平台自动执行）：
+提交前需在本地通过以下检查（CI 将在 Windows、Linux、macOS 与 iOS 模拟器上自动执行）：
 
 ```bash
 # Rust 单元与本地化测试

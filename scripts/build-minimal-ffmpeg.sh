@@ -163,6 +163,23 @@ case "$TARGET" in
       --extra-ldflags="-miphoneos-version-min=13.0"
     )
     ;;
+  x86_64-apple-ios)
+    SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+    PLATFORM_FLAGS+=(
+      --enable-cross-compile
+      --target-os=darwin
+      --arch=x86_64
+      --cc="xcrun -sdk iphonesimulator clang -target x86_64-apple-ios13.0-simulator"
+      --cxx="xcrun -sdk iphonesimulator clang++ -target x86_64-apple-ios13.0-simulator"
+      --as="xcrun -sdk iphonesimulator clang -target x86_64-apple-ios13.0-simulator"
+      --ar="xcrun -sdk iphonesimulator ar"
+      --ranlib="xcrun -sdk iphonesimulator ranlib"
+      --strip="xcrun -sdk iphonesimulator strip"
+      --sysroot="$SDK_PATH"
+      --disable-x86asm
+      --disable-inline-asm
+    )
+    ;;
   aarch64-linux-android)
     NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK:?ANDROID_NDK_HOME required}}"
     HOST_TAG="linux-x86_64"

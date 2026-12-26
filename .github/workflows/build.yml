@@ -430,6 +430,82 @@ jobs:
           path: release/PLC-${{ env.PHILIVE_VERSION }}-android-${{ matrix.abi }}.apk
           if-no-files-found: error
 
+  ios:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Minimal Static FFmpeg (aarch64-apple-ios)
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/aarch64-apple-ios
+          key: ffmpeg-min-aarch64-apple-ios-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg (aarch64-apple-ios)
+        run: bash scripts/build-minimal-ffmpeg.sh "aarch64-apple-ios"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-arm64
+          save-if: true
+
+      - name: Build iOS arm64 binary
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          cargo build --release --target aarch64-apple-ios -p philive --bin philive-ios
+
+      - name: Package Unsigned PLC IPA
+        env:
+          VERSION: ${{ env.PHILIVE_VERSION }}
+        run: |
+          set -euo pipefail
+          STAGE="platforms/ios/build"
+          APP="$STAGE/Payload/PhiLive.app"
+          rm -rf "$STAGE"
+          mkdir -p "$APP/assets" release
+
+          cp "target/aarch64-apple-ios/release/philive-ios" "$APP/PhiLive"
+          chmod +x "$APP/PhiLive"
+
+          cp "platforms/ios/Info.plist" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$APP/Info.plist"
+
+          xcrun actool "platforms/ios/xcode/Assets.xcassets" \
+            --compile "$APP" \
+            --platform iphoneos \
+            --minimum-deployment-target 13.0 \
+            --app-icon AppIcon \
+            --output-partial-info-plist "$STAGE/assetcatalog.plist"
+
+          if [ -f "$STAGE/assetcatalog.plist" ]; then
+            /usr/libexec/PlistBuddy -c "Merge $STAGE/assetcatalog.plist" "$APP/Info.plist" || true
+          fi
+
+          xcrun ibtool --compile "$APP/LaunchScreen.storyboardc" \
+            --platform iphoneos \
+            --minimum-deployment-target 13.0 \
+            "platforms/ios/xcode/LaunchScreen.storyboard"
+
+          rsync -a --delete --exclude='icon.ico' --exclude='*.bak' assets/ "$APP/assets/"
+
+          IPA_OUT="$PWD/release/PLC-${VERSION}-ios-arm64.ipa"
+          (cd "$STAGE" && zip -qry "$IPA_OUT" Payload)
+          ls -lh "$IPA_OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-ios-arm64
+          retention-days: 7
+          path: release/PLC-${{ env.PHILIVE_VERSION }}-ios-arm64.ipa
+          if-no-files-found: error
+
   ohos:
     runs-on: ubuntu-latest
     timeout-minutes: 90

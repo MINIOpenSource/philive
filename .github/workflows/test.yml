@@ -169,3 +169,92 @@ jobs:
 
       - name: Network Stability & StudioBus Integration Tests
         run: cargo test -p prpr --features "server client" --test network_stability -- --nocapture
+
+  rust-ios:
+    name: Rust Suite (iOS Device & Simulator)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, x86_64-apple-ios
+
+      - name: Cache Minimal Static FFmpeg (aarch64-apple-ios)
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/aarch64-apple-ios
+          key: ffmpeg-min-aarch64-apple-ios-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Cache Minimal Static FFmpeg (x86_64-apple-ios)
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/x86_64-apple-ios
+          key: ffmpeg-min-x86_64-apple-ios-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg (aarch64-apple-ios & x86_64-apple-ios)
+        run: |
+          bash scripts/build-minimal-ffmpeg.sh aarch64-apple-ios
+          bash scripts/build-minimal-ffmpeg.sh x86_64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-ios-all
+          save-if: true
+
+      - name: Check iOS Device Target (aarch64-apple-ios)
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          cargo check --target aarch64-apple-ios -p philive --bin philive-ios --tests
+          cargo check --target aarch64-apple-ios -p prpr --no-default-features --features "client log" --lib --tests
+          cargo check --target aarch64-apple-ios -p prpr-l10n -p prpr-auto-offset --tests
+
+      - name: Run Unit & L10n Tests in iOS Simulator (x86_64-apple-ios)
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          set -euo pipefail
+          UDID="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" in runtime:
+                  for d in devs:
+                      if d.get("isAvailable"):
+                          print(d["udid"])
+                          sys.exit(0)
+          ')"
+          if [ -z "$UDID" ]; then
+            echo "No available iOS Simulator device found on runner" >&2
+            exit 1
+          fi
+          echo "Booting iOS Simulator $UDID..."
+          xcrun simctl boot "$UDID" || true
+          trap 'xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true' EXIT
+          xcrun simctl bootstatus "$UDID" -b
+
+          cat <<'EOF' > /tmp/ios-sim-clang.sh
+          #!/usr/bin/env bash
+          exec xcrun -sdk iphonesimulator clang -target x86_64-apple-ios13.0-simulator "$@"
+          EOF
+          cat <<'EOF' > /tmp/ios-sim-clangxx.sh
+          #!/usr/bin/env bash
+          exec xcrun -sdk iphonesimulator clang++ -target x86_64-apple-ios13.0-simulator "$@"
+          EOF
+          cat <<EOF > /tmp/ios-sim-runner.sh
+          #!/usr/bin/env bash
+          exec xcrun simctl spawn "$UDID" "\$@"
+          EOF
+          chmod +x /tmp/ios-sim-clang.sh /tmp/ios-sim-clangxx.sh /tmp/ios-sim-runner.sh
+
+          export CC_x86_64_apple_ios=/tmp/ios-sim-clang.sh
+          export CXX_x86_64_apple_ios=/tmp/ios-sim-clangxx.sh
+          export CARGO_TARGET_X86_64_APPLE_IOS_RUNNER=/tmp/ios-sim-runner.sh
+          export SIMCTL_CHILD_TMPDIR=/tmp
+
+          cargo test --target x86_64-apple-ios -p prpr --no-default-features --features "client log" --lib
+          cargo test --target x86_64-apple-ios -p prpr --no-default-features --features "client log" --test l10n
+          cargo test --target x86_64-apple-ios -p prpr-l10n
+          cargo test --target x86_64-apple-ios -p philive --lib --tests

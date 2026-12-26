@@ -504,7 +504,7 @@ jobs:
             --minimum-deployment-target 13.0 \
             "platforms/ios/xcode/LaunchScreen.storyboard"
 
-          rsync -a --exclude='icon.ico' --exclude='*.bak' assets/ "$APP/assets/"
+          rsync -a --delete --exclude='icon.ico' --exclude='*.bak' assets/ "$APP/assets/"
 
           IPA_OUT="$PWD/release/PLC-${VERSION}-ios-arm64.ipa"
           (cd "$STAGE" && zip -qry "$IPA_OUT" Payload)
