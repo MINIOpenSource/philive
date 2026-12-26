@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -134,11 +134,22 @@ jobs:
         run: cargo test -p prpr --features "server client" --test network_stability -- --nocapture
 
   rust-macos:
-    name: Rust Suite (macOS x86_64)
+    name: macOS Suite (Go Relay & Rust x86_64)
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache-dependency-path: apps/bili-relay/go.mod
+
+      - name: Vet & Test Bilibili Relay (macOS)
+        working-directory: apps/bili-relay
+        run: |
+          go vet ./...
+          go test -v ./...
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -207,8 +218,8 @@ jobs:
         env:
           IPHONEOS_DEPLOYMENT_TARGET: '13.0'
         run: |
-          cargo check --target aarch64-apple-ios -p philive --bin philive-ios --tests
-          cargo check --target aarch64-apple-ios -p prpr --no-default-features --features "client log" --lib --tests
+          cargo check --target aarch64-apple-ios -p philive --bin philive-ios --lib --tests
+          cargo check --target aarch64-apple-ios -p prpr --no-default-features --features "client log" --lib --test l10n
           cargo check --target aarch64-apple-ios -p prpr-l10n -p prpr-auto-offset --tests
 
       - name: Run Unit & L10n Tests in iOS Simulator (x86_64-apple-ios)
