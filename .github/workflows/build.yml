@@ -75,6 +75,7 @@ jobs:
         with:
           msystem: MSYS
           update: false
+          cache: false
           install: make diffutils tar curl
 
       - uses: dtolnay/rust-toolchain@stable
@@ -183,6 +184,8 @@ jobs:
           if [ "${{ matrix.arch }}" = "x86" ]; then
             export PKG_CONFIG_ALLOW_CROSS=1
             export PKG_CONFIG_PATH=/usr/lib/i386-linux-gnu/pkgconfig
+            export CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER=gcc
+            export CFLAGS_i686_unknown_linux_gnu="-m32"
           elif [ "${{ matrix.arch }}" = "arm64" ]; then
             export PKG_CONFIG_ALLOW_CROSS=1
             export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig
@@ -223,7 +226,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     strategy:
       fail-fast: false

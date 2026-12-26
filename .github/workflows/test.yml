@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
 
@@ -96,6 +96,7 @@ jobs:
         with:
           msystem: MSYS
           update: false
+          cache: false
           install: make diffutils tar curl
 
       - uses: dtolnay/rust-toolchain@stable
@@ -118,6 +119,43 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: test-win-x86_64
+          save-if: true
+
+      - name: Workspace Check
+        run: cargo check --workspace --exclude prpr-weblive --tests
+
+      - name: Unit & L10n Tests
+        run: |
+          cargo test -p prpr --features "server client log" --lib
+          cargo test -p prpr --test l10n
+          cargo test -p prpr-l10n -p prpr-auto-offset -p philive
+
+      - name: Network Stability & StudioBus Integration Tests
+        run: cargo test -p prpr --features "server client" --test network_stability -- --nocapture
+
+  rust-macos:
+    name: Rust Suite (macOS x86_64)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Cache Minimal Static FFmpeg (x86_64-apple-darwin)
+        uses: actions/cache@v4
+        with:
+          path: core/prpr-avc/static-lib/x86_64-apple-darwin
+          key: ffmpeg-min-x86_64-apple-darwin-${{ hashFiles('core/prpr-avc/ffmpeg-version', 'scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build Minimal Static FFmpeg
+        run: bash scripts/build-minimal-ffmpeg.sh x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-macos-x86_64
           save-if: true
 
       - name: Workspace Check

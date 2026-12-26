@@ -6,6 +6,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CACHE_VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/core/prpr-avc/ffmpeg-version")"
 FFMPEG_COMMIT="140fd653aed8cad774f991ba083e2d01e86420c7"
 LIBS_ROOT="${PRPR_AVC_LIBS:-$REPO_ROOT/core/prpr-avc/static-lib}"
+if command -v cygpath >/dev/null 2>&1; then
+  LIBS_ROOT="$(cygpath -u "$LIBS_ROOT")"
+fi
 OUT_DIR="$LIBS_ROOT/$TARGET"
 
 if [ -f "$OUT_DIR/.version" ] && [ "$(tr -d '[:space:]' < "$OUT_DIR/.version")" = "$CACHE_VERSION" ]; then
@@ -15,7 +18,11 @@ if [ -f "$OUT_DIR/.version" ] && [ "$(tr -d '[:space:]' < "$OUT_DIR/.version")" 
   fi
 fi
 
-WORK_DIR="${RUNNER_TEMP:-/tmp}/philive-ffmpeg-build-$TARGET"
+TEMP_ROOT="${RUNNER_TEMP:-/tmp}"
+if command -v cygpath >/dev/null 2>&1; then
+  TEMP_ROOT="$(cygpath -u "$TEMP_ROOT")"
+fi
+WORK_DIR="$TEMP_ROOT/philive-ffmpeg-build-$TARGET"
 SRC_DIR="$WORK_DIR/src"
 BUILD_DIR="$WORK_DIR/build"
 PREFIX_DIR="$WORK_DIR/prefix"
@@ -84,6 +91,7 @@ case "$TARGET" in
       --ranlib=ranlib
       --strip=strip
       --disable-x86asm
+      --disable-inline-asm
     )
     ;;
   aarch64-unknown-linux-gnu)
@@ -116,6 +124,7 @@ case "$TARGET" in
       --arch=arm64
       --cc="clang -arch arm64"
       --cxx="clang++ -arch arm64"
+      --as="clang -arch arm64"
       --sysroot="$SDK_PATH"
       --extra-cflags="-mmacosx-version-min=11.0"
       --extra-ldflags="-mmacosx-version-min=11.0"
@@ -129,6 +138,7 @@ case "$TARGET" in
       --arch=x86_64
       --cc="clang -arch x86_64"
       --cxx="clang++ -arch x86_64"
+      --as="clang -arch x86_64"
       --sysroot="$SDK_PATH"
       --disable-x86asm
       --extra-cflags="-mmacosx-version-min=10.15"
@@ -143,6 +153,7 @@ case "$TARGET" in
       --arch=arm64
       --cc="xcrun -sdk iphoneos clang -arch arm64"
       --cxx="xcrun -sdk iphoneos clang++ -arch arm64"
+      --as="xcrun -sdk iphoneos clang -arch arm64"
       --ar="xcrun -sdk iphoneos ar"
       --ranlib="xcrun -sdk iphoneos ranlib"
       --strip="xcrun -sdk iphoneos strip"
