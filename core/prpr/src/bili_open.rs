@@ -1921,6 +1921,10 @@ mod tests {
 
     #[test]
     fn test_all_10_open_platform_cmds() {
+        let _guard = crate::meta_window::PLM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::meta_window::clear_plm();
         let samples = [
             r#"{"cmd":"LIVE_OPEN_PLATFORM_DM","data":{"room_id":1001,"open_id":"op1","uname":"观众A","msg":"@PL99881+Rrhar'il","guard_level":3,"fans_medal_name":"音游","fans_medal_level":12,"fans_medal_wearing_status":true,"dm_type":0}}"#,
             r#"{"cmd":"LIVE_OPEN_PLATFORM_SEND_GIFT","data":{"room_id":1001,"uname":"观众B","gift_name":"小花花","gift_num":2,"price":1000,"paid":true}}"#,

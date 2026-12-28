@@ -13,6 +13,7 @@ tracing = { workspace = true }
 zstd = "0.13"
 
 [build-dependencies]
+walkdir = { workspace = true }
 zstd = "0.13"
 
 [lints]

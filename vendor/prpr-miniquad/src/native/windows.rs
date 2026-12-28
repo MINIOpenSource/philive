@@ -1128,6 +1128,7 @@ unsafe fn create_window(
     wndclassw.hInstance = GetModuleHandleW(NULL as _);
     wndclassw.hCursor = LoadCursorW(NULL as _, IDC_ARROW);
     wndclassw.hIcon = LoadIconW(NULL as _, IDI_WINLOGO);
+    wndclassw.hbrBackground = CreateSolidBrush(0x0012_0B08); // #080B12 Studio dark bg (avoids transparent/white flash)
     let class_name = "MINIQUADAPP\0".encode_utf16().collect::<Vec<u16>>();
     wndclassw.lpszClassName = class_name.as_ptr() as _;
     wndclassw.cbWndExtra = std::mem::size_of::<*mut std::ffi::c_void>() as i32;

@@ -467,7 +467,7 @@ impl SharedState {
         }
         let loaded = match font {
             Some(it) => it,
-            None => load_font_with_cksum(load_file("bold.ttf").await?)?,
+            None => load_font_with_cksum(load_file("google_sans_flex_bold.ttf").await?)?,
         };
         set_bold_font(loaded);
         Ok(Self {

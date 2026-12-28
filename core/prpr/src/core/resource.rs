@@ -362,8 +362,14 @@ impl ParticleEmitter {
     }
 
     pub fn draw(&mut self, dt: f32) {
+        let dt = dt.clamp(0.0, 0.25);
         self.emitter.draw(vec2(0., 0.), dt);
         self.emitter_square.draw(vec2(0., 0.), dt);
+    }
+
+    pub fn clear(&mut self) {
+        self.emitter.clear();
+        self.emitter_square.clear();
     }
 
     pub fn set_scale(&mut self, scale: f32) {

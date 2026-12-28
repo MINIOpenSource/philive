@@ -212,7 +212,7 @@ impl EndingScene {
 
         let jm_str = match crate::mirror::host_tournament_judge_mode() {
             crate::config::JudgeMode::Default => "默认",
-            crate::config::JudgeMode::Phigros => "Phigros",
+            crate::config::JudgeMode::Enhanced => "增强判定",
             crate::config::JudgeMode::Challenge => "课题模式",
         };
 

@@ -140,9 +140,22 @@ impl Note {
 
     pub fn update(&mut self, res: &mut Resource, parent_rot: f32, parent_tr: &Matrix, ctrl_obj: &mut CtrlObject, line_height: f64) {
         self.object.set_time(res.time);
+        let hold_end = match self.kind {
+            NoteKind::Hold { end_time, .. } => Some(end_time),
+            _ => None,
+        };
+        if let Some(end_time) = hold_end {
+            if res.time >= end_time && matches!(self.judge, JudgeStatus::Hold(_, _, _, true, _)) {
+                self.judge = JudgeStatus::Judged;
+            }
+        }
         if let Some(color) = if let JudgeStatus::Hold(perfect, at, ..) = &mut self.judge {
-            if res.time > *at {
-                *at += HOLD_PARTICLE_INTERVAL / res.config.speed as f64;
+            let active = hold_end.map_or(false, |end_time| res.time < end_time);
+            if active && res.time > *at {
+                let step = (HOLD_PARTICLE_INTERVAL / res.config.speed.max(0.05) as f64).max(0.01);
+                while *at <= res.time {
+                    *at += step;
+                }
                 Some(self.fx_color.unwrap_or_else(|| {
                     if *perfect {
                         res.res_pack.info.fx_perfect()

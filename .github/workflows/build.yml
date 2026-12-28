@@ -16,7 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  PHILIVE_VERSION: 0.3.0-ci
+  PHILIVE_VERSION: 0.3.1-ci
 
 jobs:
   bili-relay:
@@ -102,7 +102,7 @@ jobs:
           key: win-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLC, PLS, PLR, PLD, PLH (Windows ${{ matrix.arch }})
+      - name: Build PLC, PLS, PLR, PLD, PLH, PLP (Windows ${{ matrix.arch }})
         shell: pwsh
         run: |
           if (Test-Path "C:\Program Files\LLVM\bin") { $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH" }
@@ -120,6 +120,7 @@ jobs:
             release/PLR-${{ env.PHILIVE_VERSION }}-windows-${{ matrix.arch }}.exe
             release/PLD-${{ env.PHILIVE_VERSION }}-windows-${{ matrix.arch }}.exe
             release/PLH-${{ env.PHILIVE_VERSION }}-windows-${{ matrix.arch }}.exe
+            release/PLP-${{ env.PHILIVE_VERSION }}-windows-${{ matrix.arch }}.exe
           if-no-files-found: error
 
   linux:
@@ -178,7 +179,7 @@ jobs:
           key: linux-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLC, PLS, PLR, PLD, PLH (Linux ${{ matrix.arch }})
+      - name: Build PLC, PLS, PLR, PLD, PLH, PLP (Linux ${{ matrix.arch }})
         run: |
           set -euo pipefail
           if [ "${{ matrix.arch }}" = "x86" ]; then
@@ -200,7 +201,8 @@ jobs:
             -p philive-server \
             -p philive-renderer \
             -p philive-dashboard \
-            -p philive-hub
+            -p philive-hub \
+            -p philive-player
 
           VER="${PHILIVE_VERSION}"
           ARCH="${{ matrix.arch }}"
@@ -211,6 +213,7 @@ jobs:
           cp "target/$TRIPLE/release/philive-renderer"  "release/PLR-${VER}-linux-${ARCH}"
           cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-linux-${ARCH}"
           cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-linux-${ARCH}"
+          cp "target/$TRIPLE/release/philive-player"    "release/PLP-${VER}-linux-${ARCH}"
           chmod +x "release/"*"-linux-${ARCH}"
 
       - uses: actions/upload-artifact@v4
@@ -223,6 +226,7 @@ jobs:
             release/PLR-${{ env.PHILIVE_VERSION }}-linux-${{ matrix.arch }}
             release/PLD-${{ env.PHILIVE_VERSION }}-linux-${{ matrix.arch }}
             release/PLH-${{ env.PHILIVE_VERSION }}-linux-${{ matrix.arch }}
+            release/PLP-${{ env.PHILIVE_VERSION }}-linux-${{ matrix.arch }}
           if-no-files-found: error
 
   macos:
@@ -259,7 +263,7 @@ jobs:
           key: macos-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLS, PLR, PLD, PLH (macOS ${{ matrix.arch }})
+      - name: Build PLS, PLR, PLD, PLH, PLP (macOS ${{ matrix.arch }})
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_macos }}
         run: |
@@ -268,7 +272,8 @@ jobs:
             -p philive-server \
             -p philive-renderer \
             -p philive-dashboard \
-            -p philive-hub
+            -p philive-hub \
+            -p philive-player
 
           VER="${PHILIVE_VERSION}"
           ARCH="${{ matrix.arch }}"
@@ -278,6 +283,7 @@ jobs:
           cp "target/$TRIPLE/release/philive-renderer"  "release/PLR-${VER}-macos-${ARCH}"
           cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-macos-${ARCH}"
           cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-macos-${ARCH}"
+          cp "target/$TRIPLE/release/philive-player"    "release/PLP-${VER}-macos-${ARCH}"
           chmod +x "release/"*"-macos-${ARCH}"
 
       - uses: actions/upload-artifact@v4
@@ -289,6 +295,7 @@ jobs:
             release/PLR-${{ env.PHILIVE_VERSION }}-macos-${{ matrix.arch }}
             release/PLD-${{ env.PHILIVE_VERSION }}-macos-${{ matrix.arch }}
             release/PLH-${{ env.PHILIVE_VERSION }}-macos-${{ matrix.arch }}
+            release/PLP-${{ env.PHILIVE_VERSION }}-macos-${{ matrix.arch }}
           if-no-files-found: error
 
   android:
@@ -611,6 +618,7 @@ jobs:
           build_hap "PLR" "video,ohos-plr" "org.miniopensource.philive.renderer"  "PhiLive Renderer"
           build_hap "PLD" "video,ohos-pld" "org.miniopensource.philive.dashboard" "PhiLive Dashboard"
           build_hap "PLH" "video,ohos-plh" "org.miniopensource.philive.hub"       "PhiLive Hub"
+          build_hap "PLP" "video,ohos-plp" "org.miniopensource.philive.player"    "PhiLive Player"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -622,4 +630,5 @@ jobs:
             release/PLR-${{ env.PHILIVE_VERSION }}-ohos-arm64.hap
             release/PLD-${{ env.PHILIVE_VERSION }}-ohos-arm64.hap
             release/PLH-${{ env.PHILIVE_VERSION }}-ohos-arm64.hap
+            release/PLP-${{ env.PHILIVE_VERSION }}-ohos-arm64.hap
           if-no-files-found: error

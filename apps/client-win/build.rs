@@ -25,6 +25,7 @@ fn main() {
         if rel.ends_with(".bak") {
             continue;
         }
+        println!("cargo:rerun-if-changed={}", path.display());
         let data = std::fs::read(path).expect("read asset");
         raw.extend_from_slice(&(rel.len() as u32).to_le_bytes());
         raw.extend_from_slice(rel.as_bytes());

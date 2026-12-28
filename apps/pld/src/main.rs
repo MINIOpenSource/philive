@@ -4,21 +4,22 @@ use anyhow::Result;
 use macroquad::prelude::*;
 use prpr::{
     build_conf,
-    core::{init_assets, BOLD_FONT, PGR_FONT},
     dashboard::PhiLiveDashboard,
     log,
     mirror::{set_studio_node_role, StudioNodeRole},
     scene::show_error,
     spout_out::{BroadcastCompositor, RenderProfile},
     studio_bus::start_studio_subscriber,
+    studio_ui::boot_studio_with_splash,
     time::TimeManager,
-    ui::{cleanup_audio, FontArc, TextPainter},
+    ui::cleanup_audio,
     Main,
 };
 use std::collections::VecDeque;
 use tracing::{error, info};
 
 static EMBEDDED_ASSETS_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/studio_assets.zst"));
+static SPLASH_ICON_64: &[u8] = include_bytes!("../../client-core/icon/big");
 
 fn parse_cli() -> Option<String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -72,7 +73,9 @@ fn build_pld_window_conf() -> Conf {
 }
 
 async fn run_pld(server_target: Option<String>) -> Result<()> {
-    init_assets();
+    let (mut painter, mut splash) =
+        boot_studio_with_splash("PhiLive Dashboard", "PLD", SPLASH_ICON_64, EMBEDDED_ASSETS_ZST)
+            .await?;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -85,28 +88,8 @@ async fn run_pld(server_target: Option<String>) -> Result<()> {
     log::register_with_dir(app_dir.join("logs"));
     once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
 
-    let cjk_reg = load_file("noto_sc_regular.ttf")
-        .await
-        .ok()
-        .and_then(|b| FontArc::try_from_vec(b).ok());
-    let cjk_bold = load_file("noto_sc_bold.ttf")
-        .await
-        .ok()
-        .and_then(|b| FontArc::try_from_vec(b).ok())
-        .or_else(|| cjk_reg.clone());
-
-    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
-    let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
-    let pgr_fallback = cjk_bold.clone().unwrap_or_else(|| font.clone());
-    PGR_FONT.with(move |it| *it.borrow_mut() = Some(TextPainter::new(pgr_font, Some(pgr_fallback))));
-
-    if let Ok(bold_bytes) = load_file("bold.ttf").await {
-        if let Ok(bold_font) = FontArc::try_from_vec(bold_bytes) {
-            let bold_fallback = cjk_bold.unwrap_or_else(|| font.clone());
-            BOLD_FONT.with(|it| *it.borrow_mut() = Some(TextPainter::new(bold_font, Some(bold_fallback))));
-        }
-    }
-    let mut painter = TextPainter::new(font, cjk_reg);
+    splash.render_frame(Some(&mut painter), 0.90, "正在连接 Studio 总线...");
+    next_frame().await;
 
     set_studio_node_role(StudioNodeRole::Dashboard);
     start_studio_subscriber(StudioNodeRole::Dashboard, server_target);
@@ -256,9 +239,6 @@ async fn run_pld(server_target: Option<String>) -> Result<()> {
 }
 
 fn main() {
-    if let Ok(raw) = zstd::stream::decode_all(EMBEDDED_ASSETS_ZST) {
-        prpr::embedded_assets::register_embedded_pack(raw);
-    }
     let server_target = parse_cli();
     macroquad::Window::from_config(build_pld_window_conf(), async move {
         if let Err(err) = run_pld(server_target).await {

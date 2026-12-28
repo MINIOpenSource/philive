@@ -618,6 +618,9 @@ impl GameScene {
     }
 
     fn overlay_ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
+        if self.mode == GameMode::View {
+            return Ok(());
+        }
         let c = semi_white(self.res.alpha);
         let res = &mut self.res;
         if tm.paused() {
@@ -927,7 +930,7 @@ impl GameScene {
         res.config.interactive && matches!(state, State::Playing)
     }
 
-    fn offset(&self) -> f32 {
+    pub fn offset(&self) -> f32 {
         self.chart.offset + self.res.config.offset + self.info_offset
     }
 
@@ -1386,6 +1389,18 @@ impl GameScene {
         self.bad_notes.retain(|dummy| dummy.render(res));
         if res.config.particle {
             res.emitter.draw(dt);
+            // Emitter::draw calls ctx.end_render_pass(), so restore active render pass & viewport before HUD UI!
+            let pass = if use_target {
+                res.chart_target
+                    .as_ref()
+                    .map(|it| it.output().render_pass)
+                    .or_else(|| res.camera.render_pass())
+            } else {
+                res.camera.render_pass()
+            };
+            self.gl.quad_gl.render_pass(pass);
+            self.gl.quad_gl.viewport(chart_target_vp);
+            self.gl.quad_gl.scissor(sub_scissor);
         }
         Judge::set_touch_viewport(self.res.camera.viewport);
         let ui_res = self.ui(ui, tm, hide_bottom_meta).and_then(|_| self.overlay_ui(ui, tm));
@@ -2625,7 +2640,7 @@ impl Scene for GameScene {
         }
 
         let t_real = tm.real_time();
-        let dt = (t_real - std::mem::replace(&mut self.last_update_time, t_real)) as f32;
+        let dt = (t_real - std::mem::replace(&mut self.last_update_time, t_real)).clamp(0.0, 0.25) as f32;
         let full_vp = ui.viewport;
         let full_top = ui.top;
 

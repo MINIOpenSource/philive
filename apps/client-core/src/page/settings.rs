@@ -600,12 +600,12 @@ impl JudgeList {
     pub fn new() -> Self {
         let selected = match get_data().config.judge_mode {
             prpr::config::JudgeMode::Default => 0,
-            prpr::config::JudgeMode::Phigros => 1,
+            prpr::config::JudgeMode::Enhanced => 1,
             prpr::config::JudgeMode::Challenge => 2,
         };
         Self {
             mode_btn: ChooseButton::new()
-                .with_options(vec!["默认".to_string(), "Phigros".to_string(), "课题模式".to_string()])
+                .with_options(vec!["默认".to_string(), "增强判定".to_string(), "课题模式".to_string()])
                 .with_selected(selected),
         }
     }
@@ -625,7 +625,7 @@ impl JudgeList {
         self.mode_btn.update(t);
         if self.mode_btn.changed() {
             let mode = match self.mode_btn.selected() {
-                1 => prpr::config::JudgeMode::Phigros,
+                1 => prpr::config::JudgeMode::Enhanced,
                 2 => prpr::config::JudgeMode::Challenge,
                 _ => prpr::config::JudgeMode::Default,
             };

@@ -311,7 +311,7 @@ use inner::*;
 
 type Judgements = Vec<(f64, u32, u32, Result<Judgement, bool>)>;
 
-pub struct PhigrosFlickState {
+pub struct EnhancedFlickState {
     pub last_pos: Vec2,
     pub is_new_flick: bool,
     pub stopped: bool,
@@ -331,7 +331,7 @@ pub struct Judge {
     pub judgements: RefCell<Judgements>,
     frame_deltas: VecDeque<f64>,
     last_frame_uptime: f64,
-    phigros_flick: HashMap<u64, PhigrosFlickState>,
+    enhanced_flick: HashMap<u64, EnhancedFlickState>,
 }
 
 #[derive(Default)]
@@ -377,7 +377,7 @@ impl Judge {
             judgements: RefCell::new(Vec::new()),
             frame_deltas: VecDeque::with_capacity(10),
             last_frame_uptime: 0.,
-            phigros_flick: HashMap::new(),
+            enhanced_flick: HashMap::new(),
         }
     }
 
@@ -395,7 +395,7 @@ impl Judge {
         self.judgements.borrow_mut().clear();
         self.frame_deltas.clear();
         self.last_frame_uptime = 0.;
-        self.phigros_flick.clear();
+        self.enhanced_flick.clear();
     }
 
     /// Advance note pointers past notes before time `t`, marking them as judged.
@@ -492,9 +492,9 @@ impl Judge {
         }
         if matches!(
             res.config.judge_mode,
-            crate::config::JudgeMode::Phigros | crate::config::JudgeMode::Challenge
+            crate::config::JudgeMode::Enhanced | crate::config::JudgeMode::Challenge
         ) {
-            self.phigros_update(res, chart, bad_notes, is_challenge);
+            self.enhanced_update(res, chart, bad_notes, is_challenge);
             return;
         }
         const X_DIFF_MAX: f64 = 0.21 / (16. / 9.) * 2.;
@@ -953,8 +953,8 @@ impl Judge {
         self.last_time = t / spd;
     }
 
-    /// Official Phigros 3.19.3 judgement engine (Normal & Challenge modes).
-    fn phigros_update(&mut self, res: &mut Resource, chart: &mut Chart, bad_notes: &mut Vec<BadNote>, challenge: bool) {
+    /// Enhanced judgement engine (Enhanced & Challenge modes).
+    fn enhanced_update(&mut self, res: &mut Resource, chart: &mut Chart, bad_notes: &mut Vec<BadNote>, challenge: bool) {
         let spd = res.config.speed as f64;
         let uptime = get_uptime();
         let frame_dt = if self.last_frame_uptime > 0.0 {
@@ -1012,11 +1012,11 @@ impl Judge {
         let mut active_ids = Vec::with_capacity(raw_touches.len());
         for rt in &raw_touches {
             if matches!(rt.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                self.phigros_flick.remove(&rt.id);
+                self.enhanced_flick.remove(&rt.id);
                 continue;
             }
             active_ids.push(rt.id);
-            let entry = self.phigros_flick.entry(rt.id).or_insert(PhigrosFlickState {
+            let entry = self.enhanced_flick.entry(rt.id).or_insert(EnhancedFlickState {
                 last_pos: rt.position,
                 is_new_flick: false,
                 stopped: true,
@@ -1033,7 +1033,7 @@ impl Judge {
                 entry.stopped = v < flick_v_threshold;
             }
         }
-        self.phigros_flick.retain(|id, _| active_ids.contains(id));
+        self.enhanced_flick.retain(|id, _| active_ids.contains(id));
 
         let tr = Self::touch_transform(res.config.flip_x());
         let mut touch_map: HashMap<u64, Touch> = raw_touches
@@ -1159,7 +1159,7 @@ impl Judge {
                 }
             }
 
-            let is_new_flick = self.phigros_flick.get(&touch.id).is_some_and(|s| s.is_new_flick);
+            let is_new_flick = self.enhanced_flick.get(&touch.id).is_some_and(|s| s.is_new_flick);
             if is_new_flick {
                 for ((line, line_pos), (idx, st)) in chart.lines.iter_mut().zip(pos.iter()).zip(self.notes.iter()) {
                     let Some(fp) = line_pos[tid] else { continue; };

@@ -247,16 +247,7 @@ async fn run() -> Result<()> {
     prpr::mirror::enable_wasm_receiver();
     init_assets();
 
-    let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
-    PGR_FONT.with(move |it| *it.borrow_mut() = Some(TextPainter::new(pgr_font, None)));
-
-    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
-    if let Ok(bold_bytes) = load_file("bold.ttf").await {
-        if let Ok(bold_font) = FontArc::try_from_vec(bold_bytes) {
-            BOLD_FONT.with(|it| *it.borrow_mut() = Some(TextPainter::new(bold_font, Some(font.clone()))));
-        }
-    }
-    let mut painter = TextPainter::new(font, None);
+    let (mut painter, _) = prpr::core::load_philive_fonts().await?;
 
     // Pre-cache all static PhiLive assets (respack, rank, mod, icons) once at startup
     prpr::core::preload_wasm_static_assets().await;

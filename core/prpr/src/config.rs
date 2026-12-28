@@ -52,7 +52,7 @@ impl Mods {
 pub enum JudgeMode {
     #[default]
     Default,
-    Phigros,
+    Enhanced,
     Challenge,
 }
 

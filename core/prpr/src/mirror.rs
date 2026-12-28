@@ -917,9 +917,26 @@ static TOURNAMENT_CHART_BRIEFING: OnceCell<Mutex<Option<TournamentChartBriefing>
 static OPEN_OFFLINE_RENDER_REQ: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "server")]
 static START_OFFLINE_RENDER_REQ: OnceCell<Mutex<Option<crate::rephi::OfflineRenderConfig>>> = OnceCell::new();
+#[cfg(feature = "server")]
+static OPEN_REPHI_PLAYER_REQ: OnceCell<Mutex<Option<(PathBuf, Option<PathBuf>)>>> = OnceCell::new();
 
 pub fn request_open_offline_render() {
     OPEN_OFFLINE_RENDER_REQ.store(true, Ordering::SeqCst);
+}
+
+#[cfg(feature = "server")]
+pub fn request_open_rephi_player(path: PathBuf, chart_override: Option<PathBuf>) {
+    let cell = OPEN_REPHI_PLAYER_REQ.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = cell.lock() {
+        *g = Some((path, chart_override));
+    }
+}
+
+#[cfg(feature = "server")]
+fn take_open_rephi_player_request() -> Option<(PathBuf, Option<PathBuf>)> {
+    OPEN_REPHI_PLAYER_REQ
+        .get()
+        .and_then(|c| c.lock().ok().and_then(|mut g| g.take()))
 }
 
 #[cfg(feature = "server")]
@@ -1168,7 +1185,7 @@ pub fn host_tournament_finish_settlement() {
 fn judge_mode_to_u8(m: crate::config::JudgeMode) -> u8 {
     match m {
         crate::config::JudgeMode::Default => 0,
-        crate::config::JudgeMode::Phigros => 1,
+        crate::config::JudgeMode::Enhanced => 1,
         crate::config::JudgeMode::Challenge => 2,
     }
 }
@@ -1177,7 +1194,7 @@ fn u8_to_judge_mode(v: u8) -> crate::config::JudgeMode {
     match v {
         0 => crate::config::JudgeMode::Default,
         2 => crate::config::JudgeMode::Challenge,
-        _ => crate::config::JudgeMode::Phigros,
+        _ => crate::config::JudgeMode::Enhanced,
     }
 }
 
@@ -7219,6 +7236,18 @@ impl Scene for MirrorHostScene {
     fn update(&mut self, _tm: &mut TimeManager) -> Result<()> {
         self.sync_waiting_bgm();
         #[cfg(feature = "server")]
+        if let Some((path, chart_override)) = take_open_rephi_player_request() {
+            self.show_panel = false;
+            if let Some(bgm) = self.bgm.as_mut() {
+                let _ = bgm.pause();
+            }
+            crate::rephi::set_offline_ui_active(true);
+            self.next_scene = Some(NextScene::Overlay(Box::new(
+                crate::rephi_player::RephiPlayerScene::new(Some(path), chart_override, false),
+            )));
+            return Ok(());
+        }
+        #[cfg(feature = "server")]
         if let Some(cfg) = take_start_offline_render_request() {
             self.show_panel = false;
             if let Some(bgm) = self.bgm.as_mut() {
@@ -7509,7 +7538,7 @@ impl Scene for MirrorHostScene {
             let ready_cnt = clients.iter().filter(|c| c.chart_ready).count();
             let jm_str = match host_tournament_judge_mode() {
                 crate::config::JudgeMode::Default => "默认",
-                crate::config::JudgeMode::Phigros => "Phigros",
+                crate::config::JudgeMode::Enhanced => "增强判定",
                 crate::config::JudgeMode::Challenge => "课题模式",
             };
             let delay_ms = tournament_uniform_delay_ms();

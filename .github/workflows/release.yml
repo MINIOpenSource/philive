@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.3.0)'
+        description: 'Release version (e.g. 0.3.1)'
         required: true
-        default: '0.3.0'
+        default: '0.3.1'
 
 permissions:
   contents: write
@@ -95,7 +95,7 @@ jobs:
           key: win-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLC, PLS, PLR, PLD, PLH (Windows ${{ matrix.arch }})
+      - name: Build PLC, PLS, PLR, PLD, PLH, PLP (Windows ${{ matrix.arch }})
         shell: pwsh
         env:
           PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
@@ -114,6 +114,7 @@ jobs:
             release/PLR-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
             release/PLD-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
             release/PLH-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
+            release/PLP-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
           if-no-files-found: error
 
   linux:
@@ -174,7 +175,7 @@ jobs:
           key: linux-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLC, PLS, PLR, PLD, PLH (Linux ${{ matrix.arch }})
+      - name: Build PLC, PLS, PLR, PLD, PLH, PLP (Linux ${{ matrix.arch }})
         env:
           PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
         run: |
@@ -198,7 +199,8 @@ jobs:
             -p philive-server \
             -p philive-renderer \
             -p philive-dashboard \
-            -p philive-hub
+            -p philive-hub \
+            -p philive-player
 
           VER="${{ needs.meta.outputs.version }}"
           ARCH="${{ matrix.arch }}"
@@ -209,6 +211,7 @@ jobs:
           cp "target/$TRIPLE/release/philive-renderer"  "release/PLR-${VER}-linux-${ARCH}"
           cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-linux-${ARCH}"
           cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-linux-${ARCH}"
+          cp "target/$TRIPLE/release/philive-player"    "release/PLP-${VER}-linux-${ARCH}"
           chmod +x "release/"*"-linux-${ARCH}"
 
       - uses: actions/upload-artifact@v4
@@ -220,6 +223,7 @@ jobs:
             release/PLR-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
             release/PLD-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
             release/PLH-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
+            release/PLP-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
           if-no-files-found: error
 
   macos:
@@ -258,7 +262,7 @@ jobs:
           key: macos-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLS, PLR (with Syphon), PLD, PLH (macOS ${{ matrix.arch }})
+      - name: Build PLS, PLR (with Syphon), PLD, PLH, PLP (macOS ${{ matrix.arch }})
         env:
           PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_macos }}
@@ -268,7 +272,8 @@ jobs:
             -p philive-server \
             -p philive-renderer \
             -p philive-dashboard \
-            -p philive-hub
+            -p philive-hub \
+            -p philive-player
 
           VER="${{ needs.meta.outputs.version }}"
           ARCH="${{ matrix.arch }}"
@@ -278,6 +283,7 @@ jobs:
           cp "target/$TRIPLE/release/philive-renderer"  "release/PLR-${VER}-macos-${ARCH}"
           cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-macos-${ARCH}"
           cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-macos-${ARCH}"
+          cp "target/$TRIPLE/release/philive-player"    "release/PLP-${VER}-macos-${ARCH}"
           chmod +x "release/"*"-macos-${ARCH}"
 
       - uses: actions/upload-artifact@v4
@@ -288,6 +294,7 @@ jobs:
             release/PLR-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
             release/PLD-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
             release/PLH-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
+            release/PLP-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
           if-no-files-found: error
 
   android:
@@ -577,7 +584,7 @@ jobs:
             cargo install ohrs --locked
           fi
 
-      - name: Build & Package 5 HarmonyOS HAPs (PLC, PLS, PLR, PLD, PLH)
+      - name: Build & Package 6 HarmonyOS HAPs (PLC, PLS, PLR, PLD, PLH, PLP)
         env:
           VERSION: ${{ needs.meta.outputs.version }}
           PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
@@ -633,6 +640,7 @@ jobs:
           build_hap "PLR" "video,ohos-plr" "org.miniopensource.philive.renderer"  "PhiLive Renderer"
           build_hap "PLD" "video,ohos-pld" "org.miniopensource.philive.dashboard" "PhiLive Dashboard"
           build_hap "PLH" "video,ohos-plh" "org.miniopensource.philive.hub"       "PhiLive Hub"
+          build_hap "PLP" "video,ohos-plp" "org.miniopensource.philive.player"    "PhiLive Player"
           ls -lh release/*-ohos-arm64.hap
 
       - uses: actions/upload-artifact@v4
@@ -644,6 +652,7 @@ jobs:
             release/PLR-${{ needs.meta.outputs.version }}-ohos-arm64.hap
             release/PLD-${{ needs.meta.outputs.version }}-ohos-arm64.hap
             release/PLH-${{ needs.meta.outputs.version }}-ohos-arm64.hap
+            release/PLP-${{ needs.meta.outputs.version }}-ohos-arm64.hap
           if-no-files-found: error
 
   publish:
@@ -657,14 +666,14 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Verify All 46 Release Assets
+      - name: Verify All 55 Release Assets
         run: |
           set -euo pipefail
           ls -lh dist/
           COUNT=$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')
           echo "Total artifacts collected: $COUNT"
-          if [ "$COUNT" -ne 46 ]; then
-            echo "Expected 46 artifacts (10 PLC + 36 PLS/PLR/PLD/PLH), got $COUNT" >&2
+          if [ "$COUNT" -ne 55 ]; then
+            echo "Expected 55 artifacts (10 PLC + 45 PLS/PLR/PLD/PLH/PLP), got $COUNT" >&2
             exit 1
           fi
 
@@ -689,6 +698,7 @@ jobs:
               out.write(f"- `PLR-{ver}-<platform>`：渲染器，2× SSAA 合成输出（同上 9 平台，共 9 个）\n")
               out.write(f"- `PLD-{ver}-<platform>`：控制台，1× SSAA 界面与半像素实时预览（同上 9 平台，共 9 个）\n")
               out.write(f"- `PLH-{ver}-<platform>`：一体化 Hub（内置 `PLS` + `PLR` 2× SSAA + `PLD`，同上 9 平台，共 9 个）\n")
+              out.write(f"- `PLP-{ver}-<platform>`：独立回放播放器与判定调试器，2× SSAA 渲染（同上 9 平台，共 9 个）\n")
               if notes:
                   out.write(f"\n## 更新内容\n\n{notes}\n")
           PY

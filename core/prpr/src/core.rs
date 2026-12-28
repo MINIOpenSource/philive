@@ -64,12 +64,73 @@ pub use prpr_avc::demux_audio;
 #[cfg(feature = "video")]
 pub use video::{Video, VideoAttach};
 
-use crate::ui::TextPainter;
+use crate::ui::{FontArc, TextPainter};
 use std::cell::RefCell;
 
 thread_local! {
+    /// Display numerals & hero counters (`google_sans_flex_display.ttf` + `noto_sc_bold.ttf` fallback).
     pub static PGR_FONT: RefCell<Option<TextPainter>> = RefCell::default();
+    /// Bold UI headings & titles (`google_sans_flex_bold.ttf` + `noto_sc_bold.ttf` fallback).
     pub static BOLD_FONT: RefCell<Option<TextPainter>> = RefCell::default();
+    /// Monospace timestamps, telemetry, room codes, & hit-error ms (`google_sans_code.ttf` + `noto_sc_regular.ttf` fallback).
+    pub static CODE_FONT: RefCell<Option<TextPainter>> = RefCell::default();
+}
+
+/// Unified font loader for all PhiLive applications:
+/// - Primary Regular: `google_sans_flex_regular.ttf` + `noto_sc_regular.ttf`
+/// - `BOLD_FONT`: `google_sans_flex_bold.ttf` + `noto_sc_bold.ttf`
+/// - `PGR_FONT` (Display): `google_sans_flex_display.ttf` + `noto_sc_bold.ttf`
+/// - `CODE_FONT` (Monospace): `google_sans_code.ttf` + `noto_sc_regular.ttf`
+///
+/// Returns `(primary_painter, cjk_bold_fallback_arc)`.
+pub async fn load_philive_fonts() -> anyhow::Result<(TextPainter, FontArc)> {
+    use macroquad::file::load_file;
+
+    let cjk_reg = load_file("noto_sc_regular.ttf")
+        .await
+        .ok()
+        .and_then(|b| FontArc::try_from_vec(b).ok());
+    let cjk_bold = load_file("noto_sc_bold.ttf")
+        .await
+        .ok()
+        .and_then(|b| FontArc::try_from_vec(b).ok())
+        .or_else(|| cjk_reg.clone());
+
+    let reg_font = FontArc::try_from_vec(load_file("google_sans_flex_regular.ttf").await?)?;
+    let bold_font = load_file("google_sans_flex_bold.ttf")
+        .await
+        .ok()
+        .and_then(|b| FontArc::try_from_vec(b).ok())
+        .unwrap_or_else(|| reg_font.clone());
+    let disp_font = load_file("google_sans_flex_display.ttf")
+        .await
+        .ok()
+        .and_then(|b| FontArc::try_from_vec(b).ok())
+        .unwrap_or_else(|| bold_font.clone());
+    let code_font = load_file("google_sans_code.ttf")
+        .await
+        .ok()
+        .and_then(|b| FontArc::try_from_vec(b).ok())
+        .unwrap_or_else(|| reg_font.clone());
+
+    let cjk_bold_or_reg = cjk_bold
+        .clone()
+        .or_else(|| cjk_reg.clone())
+        .unwrap_or_else(|| reg_font.clone());
+    let cjk_reg_or_reg = cjk_reg.clone().unwrap_or_else(|| reg_font.clone());
+
+    PGR_FONT.with(|it| {
+        *it.borrow_mut() = Some(TextPainter::new(disp_font, Some(cjk_bold_or_reg.clone())));
+    });
+    BOLD_FONT.with(|it| {
+        *it.borrow_mut() = Some(TextPainter::new(bold_font, Some(cjk_bold_or_reg.clone())));
+    });
+    CODE_FONT.with(|it| {
+        *it.borrow_mut() = Some(TextPainter::new(code_font, Some(cjk_reg_or_reg)));
+    });
+
+    let painter = TextPainter::new(reg_font, cjk_reg);
+    Ok((painter, cjk_bold_or_reg))
 }
 
 pub fn init_assets() {

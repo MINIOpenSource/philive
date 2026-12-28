@@ -3263,6 +3263,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "philive-player"
+version = "0.8.3"
+dependencies = [
+ "anyhow",
+ "macroquad",
+ "miniquad",
+ "once_cell",
+ "prpr",
+ "tokio",
+ "tracing",
+ "walkdir",
+ "zstd",
+]
+
+[[package]]
 name = "philive-renderer"
 version = "0.8.3"
 dependencies = [
@@ -3285,6 +3300,7 @@ dependencies = [
  "prpr",
  "tokio",
  "tracing",
+ "walkdir",
  "zstd",
 ]
 
@@ -3505,6 +3521,7 @@ dependencies = [
  "webpki-roots 0.26.11",
  "windows",
  "zip",
+ "zstd",
 ]
 
 [[package]]
@@ -4100,6 +4117,7 @@ dependencies = [
  "ohos-audio-sys",
  "parking_lot",
  "ringbuf",
+ "signalsmith-stretch-rust",
  "symphonia",
  "thiserror 2.0.18",
 ]
@@ -4289,6 +4307,12 @@ dependencies = [
  "errno",
  "libc",
 ]
+
+[[package]]
+name = "signalsmith-stretch-rust"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7cc3186d82e8b0750dea26c5945bc2c73c237ec255f2326fca8d2a168630d2a"
 
 [[package]]
 name = "simba"

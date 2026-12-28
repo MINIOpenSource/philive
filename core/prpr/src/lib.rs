@@ -66,9 +66,12 @@ pub mod meta_window {
 pub mod mirror;
 pub mod parse;
 pub mod particle;
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "player"))]
 pub mod rephi;
-#[cfg(not(feature = "server"))]
+#[cfg(any(feature = "server", feature = "player"))]
+pub mod rephi_player;
+pub mod studio_ui;
+#[cfg(not(any(feature = "server", feature = "player")))]
 pub mod rephi {
     use crate::{config::Config, info::ChartInfo, scene::Scene, time::TimeManager, ui::Ui};
     use std::path::Path;

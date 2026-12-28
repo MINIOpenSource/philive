@@ -1,6 +1,11 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+
+fn is_server_asset(rel: &str) -> bool {
+    rel != "icon.ico" && !rel.ends_with(".bak")
+}
 
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -8,12 +13,24 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let out_path = out_dir.join("pls_assets.zst");
 
-    let bg = assets_dir.join("background.jpg");
-    println!("cargo:rerun-if-changed={}", bg.display());
+    println!("cargo:rerun-if-changed={}", assets_dir.display());
 
-    let mut raw = Vec::new();
-    if let Ok(data) = std::fs::read(&bg) {
-        let rel = "background.jpg";
+    let mut raw = Vec::with_capacity(32 * 1024 * 1024);
+    for entry in WalkDir::new(&assets_dir).into_iter().filter_map(|e| e.ok()) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(&assets_dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !is_server_asset(&rel) {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", path.display());
+        let data = std::fs::read(path).expect("read pls asset");
         raw.extend_from_slice(&(rel.len() as u32).to_le_bytes());
         raw.extend_from_slice(rel.as_bytes());
         raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -42,12 +59,6 @@ fn embed_windows_icon(assets_dir: &Path, out_dir: &Path) {
     std::fs::write(&rc_path, format!("1 ICON \"{ico_esc}\"\r\n")).expect("write app.rc");
 
     if let Some(rc) = find_rc_exe() {
-        let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default().as_str() {
-            "x86" => "x86",
-            "aarch64" => "arm64",
-            _ => "x64",
-        };
-        let _ = arch;
         if let Ok(s) = std::process::Command::new(rc)
             .args(["/nologo", "/fo"])
             .arg(&res_path)

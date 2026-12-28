@@ -1134,6 +1134,9 @@ impl GraphicsContext {
     /// NOTE: num_instances > 1 might be not supported by the GPU (gl2.1 and gles2).
     /// `features.instancing` check is required.
     pub fn draw(&self, base_element: i32, num_elements: i32, num_instances: i32) {
+        if num_elements <= 0 || num_instances <= 0 {
+            return;
+        }
         assert!(
             self.cache.cur_pipeline.is_some(),
             "Drawing without any binded pipeline"

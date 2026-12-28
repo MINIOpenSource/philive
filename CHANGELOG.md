@@ -1,5 +1,25 @@
 # 更新日志
 
+## 0.3.1
+
+### 回放播放器与判定调试（PLP）
+
+- 新增独立组件 **PLP**（`PhiLive Player`），支持 2× SSAA 谱面渲染与保调变速播放。
+- 回放列表按录制时间倒序排列，支持状态筛选、滚轮与键盘切换。
+- 调试面板新增事件查看器，复原原始判定顺序并修正触控连线范围；支持舞台缩放平移、音符检视与音符轨道定位。
+
+### 回放、判定与界面
+
+- `.rephi` 升级至 v3 二进制格式；修复同名谱面缓存匹配错位、负偏移音频不同步与判定粒子位置偏差。
+- “Phigros 判定”更名为“增强判定”，对应配置字段改为 `enhanced`。
+- 字体切换为 Google Sans Flex / Google Sans Code 与 Noto Sans SC，优化标题栏图标抗锯齿。
+- 全平台 Studio 组件新增启动画面（Splash Screen）。
+
+### 多平台构建（55 个发布产物）
+
+- **PLC**：Windows（`x86` / `x86_64` / `arm64`）、Linux（`x86` / `x86_64` / `arm64`）、Android（`arm64-v8a` / `armeabi-v7a`）、iOS（`arm64`）、HarmonyOS（`arm64`），共 10 个产物。
+- **PLS / PLR / PLD / PLH / PLP**：Windows（`x86` / `x86_64` / `arm64`）、Linux（`x86` / `x86_64` / `arm64`）、macOS（`arm64` / `x86_64`）、HarmonyOS（`arm64`），共 45 个产物。
+
 ## 0.3.0
 
 ### 组件与架构

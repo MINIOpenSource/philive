@@ -153,7 +153,7 @@ impl HomePage {
             // Active judge mode badge
             let judge_label = match get_data().config.judge_mode {
                 JudgeMode::Default => "判定模式 · 默认",
-                JudgeMode::Phigros => "判定模式 · Phigros",
+                JudgeMode::Enhanced => "判定模式 · 增强判定",
                 JudgeMode::Challenge => "判定模式 · 课题模式",
             };
             let badge_y = ver_y + 0.062;

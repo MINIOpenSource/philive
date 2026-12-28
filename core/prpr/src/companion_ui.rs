@@ -1,7 +1,7 @@
 //! Shared visual design & typography engine for PC companion windows (PLT & PLM):
-//! - Loads PhiLive's bundled fonts (`phigros.ttf`, `bold.ttf`, `font.ttf`) via `ab_glyph`
+//! - Loads PhiLive's bundled fonts (`google_sans_flex_*`, `google_sans_code.ttf`, `noto_sc_*`) via `ab_glyph`
 //! - Fast LRU glyph alpha-mask cache with subpixel positioning, tabular numerals, & ellipsis truncation
-//! - Aspect-correct vibrant blurred chart artwork backdrop & Phigros frosted-glass primitives
+//! - Aspect-correct vibrant blurred chart artwork backdrop & frosted-glass primitives
 
 use glyph_brush::ab_glyph::{point, Font, FontArc, PxScale, ScaleFont};
 use lru::LruCache;
@@ -12,24 +12,27 @@ use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontRole {
-    /// `phigros.ttf` with fallback to `bold.ttf` / `font.ttf` — geometric display numerals & uppercase
+    /// `google_sans_flex_display.ttf` — geometric display numerals & hero counters
     Phigros,
-    /// `bold.ttf` with fallback to `font.ttf` — section headers & song titles
+    /// `google_sans_flex_bold.ttf` — section headers & song titles
     Bold,
-    /// `font.ttf` — CJK / regular UI text
+    /// `google_sans_flex_regular.ttf` + `noto_sc_regular.ttf` — regular UI text
     Regular,
+    /// `google_sans_code.ttf` — monospaced telemetry, timestamps, & command badges
+    Code,
 }
 
 struct FontSet {
     pgr: Option<FontArc>,
     bold: Option<FontArc>,
     reg: Option<FontArc>,
+    code: Option<FontArc>,
     cjk_bold: Option<FontArc>,
     cjk_reg: Option<FontArc>,
 }
 
 /// Returns true for Chinese / CJK ideographs, radicals, kana, and fullwidth CJK punctuation
-/// so Western characters stay in PhiLive's fonts (`phigros.ttf` / `bold.ttf` / `font.ttf`)
+/// so Western characters stay in `Google Sans Flex` / `Google Sans Code`
 /// while CJK characters render in `Noto Sans SC`.
 #[inline]
 pub fn is_cjk_char(ch: char) -> bool {
@@ -71,13 +74,17 @@ fn load_asset_bytes(name: &str) -> Option<Vec<u8>> {
 
 fn fonts() -> &'static FontSet {
     FONTS.get_or_init(|| {
-        let reg = load_asset_bytes("font.ttf").and_then(|b| FontArc::try_from_vec(b).ok());
-        let bold = load_asset_bytes("bold.ttf")
+        let reg = load_asset_bytes("google_sans_flex_regular.ttf")
+            .and_then(|b| FontArc::try_from_vec(b).ok());
+        let bold = load_asset_bytes("google_sans_flex_bold.ttf")
             .and_then(|b| FontArc::try_from_vec(b).ok())
             .or_else(|| reg.clone());
-        let pgr = load_asset_bytes("phigros.ttf")
+        let pgr = load_asset_bytes("google_sans_flex_display.ttf")
             .and_then(|b| FontArc::try_from_vec(b).ok())
             .or_else(|| bold.clone());
+        let code = load_asset_bytes("google_sans_code.ttf")
+            .and_then(|b| FontArc::try_from_vec(b).ok())
+            .or_else(|| reg.clone());
         let cjk_reg = load_asset_bytes("noto_sc_regular.ttf")
             .and_then(|b| FontArc::try_from_vec(b).ok())
             .or_else(|| reg.clone());
@@ -88,6 +95,7 @@ fn fonts() -> &'static FontSet {
             pgr,
             bold,
             reg,
+            code,
             cjk_bold,
             cjk_reg,
         }
@@ -102,7 +110,7 @@ fn pick_font_for_char(fs: &'static FontSet, role: FontRole, ch: char) -> Option<
                 fs.cjk_reg.as_ref().map(|f| (4u8, f)),
                 fs.reg.as_ref().map(|f| (2u8, f)),
             ],
-            FontRole::Regular => [
+            FontRole::Regular | FontRole::Code => [
                 fs.cjk_reg.as_ref().map(|f| (4u8, f)),
                 fs.cjk_bold.as_ref().map(|f| (3u8, f)),
                 fs.reg.as_ref().map(|f| (2u8, f)),
@@ -119,6 +127,7 @@ fn pick_font_for_char(fs: &'static FontSet, role: FontRole, ch: char) -> Option<
         FontRole::Phigros => fs.pgr.as_ref().map(|f| (0u8, f)),
         FontRole::Bold => fs.bold.as_ref().map(|f| (1u8, f)),
         FontRole::Regular => fs.reg.as_ref().map(|f| (2u8, f)),
+        FontRole::Code => fs.code.as_ref().map(|f| (5u8, f)),
     };
     if let Some((slot, f)) = primary {
         if f.glyph_id(ch).0 != 0 {
@@ -324,6 +333,7 @@ pub fn draw_text_line(
         FontRole::Phigros => fs.pgr.as_ref().or(fs.bold.as_ref()).or(fs.reg.as_ref()),
         FontRole::Bold => fs.bold.as_ref().or(fs.reg.as_ref()),
         FontRole::Regular => fs.reg.as_ref(),
+        FontRole::Code => fs.code.as_ref().or(fs.reg.as_ref()),
     };
     let Some(base_font) = ref_font else {
         return 0.0;

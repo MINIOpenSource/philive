@@ -6,7 +6,7 @@
 
 use crate::{
     companion_ui::{build_window_backdrop, shared_artwork_version},
-    core::{BOLD_FONT, PGR_FONT},
+    core::{BOLD_FONT, CODE_FONT, PGR_FONT},
     ext::ScaleType,
     mirror::{
         copy_text_to_clipboard, get_active_hub_slot, get_connected_peer, get_host_audio_prefs,
@@ -26,6 +26,7 @@ use crate::{
         connected_pls_endpoint, get_studio_target_server, remote_studio_counts,
         send_or_execute_studio_command, set_studio_target_server, StudioCommand,
     },
+    studio_ui::{StudioTheme, STUDIO_CAPTION_W, STUDIO_TITLEBAR_H},
     tournament::{
         get_dual_slots, get_match_summary, list_pool, team_label, PoolItemStatus, TournamentFormat,
         TournamentViewMode,
@@ -41,8 +42,8 @@ use std::{
     time::Instant,
 };
 
-const TITLEBAR_H: f32 = 44.0;
-const CAPTION_BTN_W: f32 = 46.0;
+const TITLEBAR_H: f32 = STUDIO_TITLEBAR_H;
+const CAPTION_BTN_W: f32 = STUDIO_CAPTION_W;
 const CAPTION_TOTAL_W: f32 = CAPTION_BTN_W * 3.0; // 138px
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1095,64 +1096,73 @@ impl PhiLiveDashboard {
     fn draw_titlebar(&mut self, ui: &mut Ui, ctx: &LayoutCtx, fps: u32) {
         ui.fill_rect(
             ctx.rect(0.0, 0.0, ctx.lw, TITLEBAR_H),
-            Color::from_rgba(6, 9, 16, 208),
+            StudioTheme::BG_TITLEBAR,
         );
         ui.fill_rect(
             ctx.rect(0.0, TITLEBAR_H - 1.0, ctx.lw, 1.0),
-            Color::from_rgba(255, 255, 255, 24),
+            StudioTheme::BORDER_SUBTLE,
         );
 
-        let cy = TITLEBAR_H * 0.5;
+        let cy = (TITLEBAR_H - 1.0) * 0.5;
         #[cfg(target_os = "macos")]
-        let mut x = 78.0;
+        let mut x = 76.0;
         #[cfg(not(target_os = "macos"))]
-        let mut x = 16.0;
+        let mut x = 12.0;
 
-        let icon_phys = (22.0 * ctx.dpi).round();
-        let chosen_icon = if icon_phys <= 32.0 {
+        let icon_phys = (18.0 * ctx.dpi).round();
+        let chosen_icon = if icon_phys <= 28.0 {
             self.icon_micro_tex.or(self.icon_medium_tex).or(self.icon_tex)
-        } else if icon_phys <= 72.0 {
+        } else if icon_phys <= 68.0 {
             self.icon_medium_tex.or(self.icon_tex)
         } else {
             self.icon_tex
         };
         if let Some(icon) = chosen_icon {
-            let ir = ctx.rect(x, cy - 11.0, 22.0, 22.0);
+            let ir = ctx.rect(x, cy - 9.0, 18.0, 18.0);
             ui.fill_rect(ir, (icon, ir, ScaleType::Fit, WHITE));
-            x += 30.0;
+            x += 25.0;
         }
 
-        // Phigros slanted `/` cyan accent + Bold title
-        ctx.draw_slanted_bar(ui, x, cy - 9.0, cy + 9.0, 3.6, 5.0, Color::from_rgba(72, 210, 255, 245));
-        x += 15.0;
+        let (app_title, role_badge) = match studio_node_role() {
+            StudioNodeRole::Monolithic => ("PhiLive Hub", "PLH"),
+            _ => ("PhiLive Dashboard", "PLD"),
+        };
 
         let tr = ui
-            .text("PhiLive Dashboard")
+            .text(app_title)
             .pos(ctx.ux(x), ctx.uy(cy))
             .anchor(0.0, 0.5)
             .no_baseline()
-            .size(ctx.tsz(16.5))
-            .color(Color::from_rgba(246, 250, 255, 255))
+            .size(ctx.tsz(13.8))
+            .color(StudioTheme::TEXT_PRIMARY)
             .draw_using(&BOLD_FONT);
-        x = ctx.inv_ux(tr.right()) + 10.0;
+        x = ctx.inv_ux(tr.right()) + 9.0;
 
-        // Compact `PLD` micro-badge
-        let pld_w = 46.0;
-        ctx.draw_card(ui, x, cy - 11.0, pld_w, 22.0, Color::from_rgba(64, 196, 255, 26), Color::from_rgba(96, 212, 255, 72));
-        ui.text("PLD")
+        // Unified Studio role badge in Google Sans Code
+        let pld_w = 42.0;
+        ctx.draw_card(
+            ui,
+            x,
+            cy - 10.0,
+            pld_w,
+            20.0,
+            Color::new(0.08, 0.28, 0.44, 0.45),
+            Color::new(0.22, 0.74, 0.97, 0.42),
+        );
+        ui.text(role_badge)
             .pos(ctx.ux(x + pld_w * 0.5), ctx.uy(cy))
             .anchor(0.5, 0.5)
             .no_baseline()
-            .size(ctx.tsz(12.5))
-            .color(Color::from_rgba(136, 220, 255, 245))
-            .draw_using(&PGR_FONT);
-        x += pld_w + 14.0;
+            .size(ctx.tsz(10.8))
+            .color(StudioTheme::ACCENT)
+            .draw_using(&CODE_FONT);
+        x += pld_w + 10.0;
 
         // Live Telemetry Pill (and clickable PLS link in decoupled PLD mode)
         #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
-        let max_pill_right = ctx.lw - CAPTION_TOTAL_W - 16.0;
+        let max_pill_right = ctx.lw - CAPTION_TOTAL_W - 14.0;
         #[cfg(not(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos")))))]
-        let max_pill_right = ctx.lw - 16.0;
+        let max_pill_right = ctx.lw - 14.0;
         if x + 180.0 < max_pill_right {
             let is_remote = is_remote_studio_subscriber();
             let pls_ep = connected_pls_endpoint();
@@ -1162,7 +1172,7 @@ impl PhiLiveDashboard {
             let status_txt = if is_remote {
                 let pls_lbl = match pls_ep.as_deref() {
                     Some(ep) => format!("PLS {ep} · PLR×{plr_cnt}"),
-                    None => "PLS 未连接 (点击填写 IP)".to_string(),
+                    None => "PLS 未连接".to_string(),
                 };
                 format!("{pls_lbl}  |  {}  |  {} FPS (UI {} FPS)", get_status_label(), spout_fps, fps)
             } else {
@@ -1170,41 +1180,45 @@ impl PhiLiveDashboard {
             };
             let measured = ui
                 .text(&status_txt)
-                .size(ctx.tsz(13.0))
-                .measure_using(&PGR_FONT);
+                .size(ctx.tsz(11.4))
+                .measure_using(&CODE_FONT);
             let txt_lw = (measured.w * ctx.win_w * 0.5) / ctx.dpi;
-            let pill_w = (txt_lw + 32.0).min(max_pill_right - x);
-            let hov_pill = is_remote && ctx.hovered(x, cy - 12.0, pill_w, 24.0);
+            let pill_w = (txt_lw + 28.0).min(max_pill_right - x);
+            let hov_pill = is_remote && ctx.hovered(x, cy - 10.5, pill_w, 21.0);
             ctx.draw_card(
                 ui,
                 x,
-                cy - 12.0,
+                cy - 10.5,
                 pill_w,
-                24.0,
+                21.0,
                 if hov_pill {
-                    Color::from_rgba(24, 42, 68, 210)
+                    Color::new(0.095, 0.165, 0.265, 0.85)
                 } else {
-                    Color::from_rgba(10, 16, 26, 185)
+                    StudioTheme::BG_CARD
                 },
-                Color::from_rgba(255, 255, 255, if hov_pill { 56 } else { 24 }),
+                if hov_pill {
+                    StudioTheme::BORDER_STRONG
+                } else {
+                    StudioTheme::BORDER_SUBTLE
+                },
             );
             let dot_col = if ready {
-                Color::from_rgba(82, 236, 154, 248)
+                StudioTheme::EMERALD
             } else {
-                Color::from_rgba(255, 206, 92, 240)
+                StudioTheme::AMBER
             };
-            ui.fill_circle(ctx.ux(x + 12.0), ctx.uy(cy), ctx.us(3.4), dot_col);
+            ui.fill_circle(ctx.ux(x + 10.5), ctx.uy(cy), ctx.us(3.0), dot_col);
             ui.text(status_txt)
-                .pos(ctx.ux(x + 21.0), ctx.uy(cy))
+                .pos(ctx.ux(x + 19.0), ctx.uy(cy))
                 .anchor(0.0, 0.5)
                 .no_baseline()
-                .max_width(ctx.us((pill_w - 28.0).max(20.0)))
-                .size(ctx.tsz(13.0))
-                .color(Color::from_rgba(216, 230, 248, 240))
-                .draw_using(&PGR_FONT);
+                .max_width(ctx.us((pill_w - 25.0).max(20.0)))
+                .size(ctx.tsz(11.4))
+                .color(StudioTheme::TEXT_SECONDARY)
+                .draw_using(&CODE_FONT);
             if hov_pill && ctx.clicked {
                 self.edit_modal = Some(PldEditModal {
-                    title: "连接 PLS 地址 (留空恢复自动发现)".to_string(),
+                    title: "PLS 地址".to_string(),
                     value: get_studio_target_server().unwrap_or_default(),
                     max_chars: 64,
                     target: PldEditTarget::PlsAddress,
@@ -1214,7 +1228,7 @@ impl PhiLiveDashboard {
 
         #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
         {
-            // Right Custom Caption Buttons: Minimize `─`, Maximize/Restore `□`, Close `×`
+            let h = TITLEBAR_H - 1.0;
             let bx_min = ctx.lw - CAPTION_TOTAL_W;
             let bx_max = bx_min + CAPTION_BTN_W;
             let bx_cls = bx_max + CAPTION_BTN_W;
@@ -1225,8 +1239,8 @@ impl PhiLiveDashboard {
 
             if hov_min {
                 ui.fill_rect(
-                    ctx.rect(bx_min, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
-                    Color::from_rgba(255, 255, 255, 24),
+                    ctx.rect(bx_min, 0.0, CAPTION_BTN_W, h),
+                    Color::new(1.0, 1.0, 1.0, 0.08),
                 );
                 if ctx.clicked {
                     miniquad::native::custom_chrome::minimize();
@@ -1234,8 +1248,8 @@ impl PhiLiveDashboard {
             }
             if hov_max {
                 ui.fill_rect(
-                    ctx.rect(bx_max, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
-                    Color::from_rgba(255, 255, 255, 24),
+                    ctx.rect(bx_max, 0.0, CAPTION_BTN_W, h),
+                    Color::new(1.0, 1.0, 1.0, 0.08),
                 );
                 if ctx.clicked {
                     miniquad::native::custom_chrome::toggle_maximize();
@@ -1243,37 +1257,33 @@ impl PhiLiveDashboard {
             }
             if hov_cls {
                 ui.fill_rect(
-                    ctx.rect(bx_cls, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
-                    Color::from_rgba(232, 17, 35, 238),
+                    ctx.rect(bx_cls, 0.0, CAPTION_BTN_W, h),
+                    Color::from_rgba(232, 17, 35, 240),
                 );
                 if ctx.clicked {
                     miniquad::native::custom_chrome::close();
                 }
             }
 
-            let ico_col = Color::from_rgba(236, 242, 252, 238);
-            // Minimize icon (`─`)
+            let ico_col = Color::new(0.88, 0.92, 0.98, 0.92);
             ui.fill_rect(
                 ctx.rect(bx_min + CAPTION_BTN_W * 0.5 - 5.0, cy - 0.6, 10.0, 1.25),
                 ico_col,
             );
 
-            // Maximize / Restore icon
             let is_max = miniquad::native::custom_chrome::is_maximized();
             let mcx = bx_max + CAPTION_BTN_W * 0.5;
             if is_max {
-                // Double overlapping hollow squares (Restore)
-                ctx.stroke_box(ui, mcx - 3.0, cy - 5.0, 8.0, 8.0, 1.15, Color::from_rgba(220, 230, 245, 195));
-                ui.fill_rect(ctx.rect(mcx - 5.0, cy - 3.0, 8.0, 8.0), Color::from_rgba(12, 16, 26, 245));
+                ctx.stroke_box(ui, mcx - 3.0, cy - 5.0, 8.0, 8.0, 1.15, Color::new(0.82, 0.88, 0.96, 0.78));
+                ui.fill_rect(ctx.rect(mcx - 5.0, cy - 3.0, 8.0, 8.0), StudioTheme::BG_TITLEBAR);
                 ctx.stroke_box(ui, mcx - 5.0, cy - 3.0, 8.0, 8.0, 1.2, ico_col);
             } else {
                 ctx.stroke_box(ui, mcx - 5.0, cy - 5.0, 10.0, 10.0, 1.2, ico_col);
             }
 
-            // Close icon (`×` via crisp diagonal lines)
             let ccx = bx_cls + CAPTION_BTN_W * 0.5;
             let cls_col = if hov_cls { WHITE } else { ico_col };
-            ctx.draw_diag_cross(ui, ccx, cy, 4.8, 1.35, cls_col);
+            ctx.draw_diag_cross(ui, ccx, cy, 4.6, 1.35, cls_col);
         }
     }
 
@@ -1299,28 +1309,23 @@ impl PhiLiveDashboard {
         );
 
         // Stage Top Bar
-        let bar_h = 38.0;
+        let bar_h = 36.0;
         ui.fill_rect(
             ctx.rect(sx, sy + bar_h, sw, 1.0),
-            Color::from_rgba(255, 255, 255, 18),
+            StudioTheme::BORDER_SUBTLE,
         );
         let hcy = sy + bar_h * 0.5;
-        ctx.draw_slanted_bar(
-            ui,
-            sx + 14.0,
-            hcy - 8.0,
-            hcy + 8.0,
-            3.4,
-            4.5,
-            Color::from_rgba(72, 210, 255, 245),
+        ui.fill_rect(
+            ctx.rect(sx + 13.0, hcy - 7.0, 3.0, 14.0),
+            StudioTheme::ACCENT,
         );
         let tr = ui
-            .text("OBS 广播合成监看")
-            .pos(ctx.ux(sx + 27.0), ctx.uy(hcy))
+            .text("画面监看")
+            .pos(ctx.ux(sx + 24.0), ctx.uy(hcy))
             .anchor(0.0, 0.5)
             .no_baseline()
-            .size(ctx.tsz(14.0))
-            .color(Color::from_rgba(244, 248, 255, 252))
+            .size(ctx.tsz(13.4))
+            .color(StudioTheme::TEXT_PRIMARY)
             .draw_using(&BOLD_FONT);
         let sub_x = ctx.inv_ux(tr.right()) + 10.0;
         if sub_x + 150.0 < sx + sw - 180.0 {
@@ -1330,9 +1335,9 @@ impl PhiLiveDashboard {
                 .pos(ctx.ux(sub_x), ctx.uy(hcy))
                 .anchor(0.0, 0.5)
                 .no_baseline()
-                .size(ctx.tsz(11.5))
-                .color(Color::from_rgba(148, 163, 184, 220))
-                .draw_using(&PGR_FONT);
+                .size(ctx.tsz(11.0))
+                .color(StudioTheme::TEXT_SECONDARY)
+                .draw_using(&CODE_FONT);
         }
 
         // Toolbar buttons on right of stage header: [分区参考线] & [复制源名]
@@ -1646,7 +1651,7 @@ impl PhiLiveDashboard {
                     let tri_w = (iw - 12.0) / 3.0;
                     let modes = [
                         (crate::config::JudgeMode::Default, 0u8, "默认"),
-                        (crate::config::JudgeMode::Phigros, 1u8, "Phigros"),
+                        (crate::config::JudgeMode::Enhanced, 1u8, "增强判定"),
                         (crate::config::JudgeMode::Challenge, 2u8, "课题模式"),
                     ];
                     for (mi, (m, raw_m, lbl)) in modes.iter().enumerate() {
@@ -2983,21 +2988,46 @@ impl PhiLiveDashboard {
                     }
 
                     let can_start = self.rephi_selected.is_some();
+                    let play_w = (iw * 0.44 - 3.0).max(80.0);
+                    let render_w = (iw - play_w - 6.0).max(80.0);
                     if ctx.draw_button(
                         ui,
                         ix,
                         foot_y,
-                        iw,
+                        play_w,
                         34.0,
-                        if can_start { "开始离线渲染" } else { "请先选择 .rephi 文件" },
-                        false,
+                        "播放回放",
                         can_start,
-                        12.5,
+                        false,
+                        12.2,
                     ) && can_start
                     {
                         if let Some(ref info) = self.rephi_selected {
                             if !info.cache_hit && !info.has_embedded_chart && self.rephi_chart_override.is_none() {
-                                push_director_toast("未命中本地谱面缓存，请先选择对应的 .pez 文件", ToastKind::Warn);
+                                push_director_toast("未找到谱面，请先选择 .pez", ToastKind::Warn);
+                            } else {
+                                crate::mirror::request_open_rephi_player(
+                                    info.path.clone(),
+                                    self.rephi_chart_override.clone(),
+                                );
+                            }
+                        }
+                    }
+                    if ctx.draw_button(
+                        ui,
+                        ix + play_w + 6.0,
+                        foot_y,
+                        render_w,
+                        34.0,
+                        if can_start { "开始离线渲染" } else { "请先选择 .rephi" },
+                        false,
+                        can_start,
+                        12.2,
+                    ) && can_start
+                    {
+                        if let Some(ref info) = self.rephi_selected {
+                            if !info.cache_hit && !info.has_embedded_chart && self.rephi_chart_override.is_none() {
+                                push_director_toast("未找到谱面，请先选择 .pez", ToastKind::Warn);
                             } else {
                                 let (width, height) = match self.rephi_res_idx {
                                     1 => (2560, 1440),
@@ -3124,11 +3154,11 @@ impl PhiLiveDashboard {
                 let code_lbl = if bili_snap.has_code {
                     format!("主播身份码: {}", bili_snap.code_masked)
                 } else {
-                    "主播身份码: 未设置 (点击粘贴)".to_string()
+                    "主播身份码: 未设置".to_string()
                 };
                 if ctx.draw_button(ui, ix, y, iw, 32.0, &code_lbl, bili_snap.has_code, false, 12.0) {
                     self.edit_modal = Some(PldEditModal {
-                        title: "填写主播身份码 (Code)".to_string(),
+                        title: "主播身份码".to_string(),
                         value: String::new(),
                         max_chars: 64,
                         target: PldEditTarget::BiliCode,
@@ -3143,7 +3173,7 @@ impl PhiLiveDashboard {
                         | crate::bili_open::BiliConnState::Connecting
                 );
                 if is_active {
-                    if ctx.draw_button(ui, ix, y, iw, 34.0, "断开连接 (/v2/app/end)", true, false, 12.5) {
+                    if ctx.draw_button(ui, ix, y, iw, 34.0, "断开连接", true, false, 12.5) {
                         send_or_execute_studio_command(StudioCommand::BiliDisconnect);
                     }
                 } else if ctx.draw_button(ui, ix, y, iw, 34.0, "连接 B站互动玩法", false, true, 12.5) {
@@ -3155,16 +3185,16 @@ impl PhiLiveDashboard {
                 }
                 y += 40.0;
 
-                if ctx.draw_button(ui, ix, y, iw, 28.0, "清空 PLM (队列 / 弹幕 / 动态)", false, false, 11.5) {
+                if ctx.draw_button(ui, ix, y, iw, 28.0, "清空 PLM", false, false, 11.5) {
                     send_or_execute_studio_command(StudioCommand::ClearPlm);
                 }
                 y += 36.0;
 
                 // Collapsible Advanced Settings (custom relay & direct credentials)
                 let adv_lbl = if self.show_bili_advanced {
-                    "高级设置 (自定义中转 / 直连凭据)  ▾"
+                    "高级设置  ▾"
                 } else {
-                    "高级设置 (自定义中转 / 直连凭据)  ▸"
+                    "高级设置  ▸"
                 };
                 if ctx.draw_button(ui, ix, y, iw, 28.0, adv_lbl, self.show_bili_advanced, false, 11.2) {
                     self.show_bili_advanced = !self.show_bili_advanced;
@@ -3173,15 +3203,15 @@ impl PhiLiveDashboard {
 
                 if self.show_bili_advanced {
                     let relay_lbl = if bili_snap.relay_url.is_empty() {
-                        "中转地址: 已清空 (直连模式)".to_string()
+                        "中转地址: 直连".to_string()
                     } else if bili_snap.relay_url == crate::bili_open::DEFAULT_RELAY_URL {
-                        "中转地址: 官方默认中转 (点击修改)".to_string()
+                        "中转地址: 默认".to_string()
                     } else {
                         format!("中转地址: {}", bili_snap.relay_url)
                     };
                     if ctx.draw_button(ui, ix, y, iw, 28.0, &relay_lbl, !bili_snap.relay_url.is_empty(), false, 10.8) {
                         self.edit_modal = Some(PldEditModal {
-                            title: "修改中转服务地址 (清空则切为直连)".to_string(),
+                            title: "中转服务地址".to_string(),
                             value: bili_snap.relay_url.clone(),
                             max_chars: 160,
                             target: PldEditTarget::BiliRelayUrl,
@@ -3192,11 +3222,11 @@ impl PhiLiveDashboard {
                     let app_id_lbl = if bili_snap.app_id > 0 {
                         format!("项目 App ID: {}", bili_snap.app_id)
                     } else {
-                        "项目 App ID: 未设置 (点击填写)".to_string()
+                        "项目 App ID: 未设置".to_string()
                     };
                     if ctx.draw_button(ui, ix, y, iw, 28.0, &app_id_lbl, bili_snap.app_id > 0, false, 11.0) {
                         self.edit_modal = Some(PldEditModal {
-                            title: "填写 B站开放平台项目 App ID".to_string(),
+                            title: "项目 App ID".to_string(),
                             value: if bili_snap.app_id > 0 {
                                 bili_snap.app_id.to_string()
                             } else {
@@ -3209,13 +3239,13 @@ impl PhiLiveDashboard {
                     y += 33.0;
 
                     let ak_lbl = if bili_snap.access_key_id.is_empty() {
-                        "AccessKey ID: 未设置 (直连必填)".to_string()
+                        "AccessKey ID: 未设置".to_string()
                     } else {
                         format!("AccessKey ID: {}", bili_snap.access_key_id)
                     };
                     if ctx.draw_button(ui, ix, y, iw, 28.0, &ak_lbl, !bili_snap.access_key_id.is_empty(), false, 10.8) {
                         self.edit_modal = Some(PldEditModal {
-                            title: "修改 AccessKey ID (直连用)".to_string(),
+                            title: "AccessKey ID".to_string(),
                             value: bili_snap.access_key_id.clone(),
                             max_chars: 64,
                             target: PldEditTarget::BiliAccessKeyId,
@@ -3224,13 +3254,13 @@ impl PhiLiveDashboard {
                     y += 33.0;
 
                     let sk_lbl = if bili_snap.has_secret {
-                        "AccessKey Secret: 已设置 (点击修改)"
+                        "AccessKey Secret: 已设置"
                     } else {
-                        "AccessKey Secret: 未设置 (直连必填)"
+                        "AccessKey Secret: 未设置"
                     };
                     if ctx.draw_button(ui, ix, y, iw, 28.0, sk_lbl, bili_snap.has_secret, false, 10.8) {
                         self.edit_modal = Some(PldEditModal {
-                            title: "修改 AccessKey Secret (直连用)".to_string(),
+                            title: "AccessKey Secret".to_string(),
                             value: String::new(),
                             max_chars: 64,
                             target: PldEditTarget::BiliAccessKeySecret,
@@ -3571,7 +3601,7 @@ impl PhiLiveDashboard {
                 y,
                 iw,
                 27.0,
-                &format!("WebLive: {web_url}  (点击复制)"),
+                &format!("WebLive: {web_url}"),
                 false,
                 false,
                 11.5,
@@ -3733,7 +3763,7 @@ impl PhiLiveDashboard {
                     off_y,
                     iw,
                     32.0,
-                    "清空 PLM (队列 / 弹幕 / 动态)",
+                    "清空 PLM",
                     false,
                     false,
                     12.0,
@@ -3800,27 +3830,6 @@ impl LayoutCtx {
         self.stroke_box(ui, x, y, w, h, 1.0, border);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_slanted_bar(
-        &self,
-        ui: &mut Ui,
-        x: f32,
-        top_y: f32,
-        bot_y: f32,
-        bar_w: f32,
-        skew: f32,
-        col: Color,
-    ) {
-        let mut b = ui.builder(col);
-        b.add(self.ux(x + skew), self.uy(top_y));
-        b.add(self.ux(x + skew + bar_w), self.uy(top_y));
-        b.add(self.ux(x + bar_w), self.uy(bot_y));
-        b.add(self.ux(x), self.uy(bot_y));
-        b.triangle(0, 1, 2);
-        b.triangle(0, 2, 3);
-        b.commit();
-    }
-
     fn draw_diag_cross(&self, ui: &mut Ui, cx: f32, cy: f32, half: f32, thick: f32, col: Color) {
         let ht = thick * 0.5 * 0.7071;
         let seg = |x0: f32, y0: f32, x1: f32, y1: f32, nx: f32, ny: f32| {
@@ -3838,21 +3847,13 @@ impl LayoutCtx {
     }
 
     fn draw_section_label(&self, ui: &mut Ui, x: f32, cy: f32, title: &str, right_tag: &str) {
-        self.draw_slanted_bar(
-            ui,
-            x,
-            cy - 6.5,
-            cy + 6.5,
-            3.0,
-            4.0,
-            Color::from_rgba(72, 210, 255, 245),
-        );
+        ui.fill_rect(self.rect(x, cy - 6.5, 2.8, 13.0), StudioTheme::ACCENT);
         ui.text(title)
-            .pos(self.ux(x + 12.0), self.uy(cy))
+            .pos(self.ux(x + 10.0), self.uy(cy))
             .anchor(0.0, 0.5)
             .no_baseline()
-            .size(self.tsz(13.0))
-            .color(Color::from_rgba(240, 246, 255, 248))
+            .size(self.tsz(12.6))
+            .color(StudioTheme::TEXT_PRIMARY)
             .draw_using(&BOLD_FONT);
         if !right_tag.is_empty() {
             ui.text(right_tag)
@@ -3860,8 +3861,8 @@ impl LayoutCtx {
                 .anchor(1.0, 0.5)
                 .no_baseline()
                 .size(self.tsz(10.5))
-                .color(Color::from_rgba(136, 152, 178, 200))
-                .draw_using(&PGR_FONT);
+                .color(StudioTheme::TEXT_MUTED)
+                .draw_using(&CODE_FONT);
         }
     }
 
@@ -3882,43 +3883,56 @@ impl LayoutCtx {
         let (bg, border, txt_col) = if primary_emerald {
             (
                 if hov {
-                    Color::from_rgba(48, 196, 122, 238)
+                    StudioTheme::EMERALD_FILL_HOVER
                 } else {
-                    Color::from_rgba(38, 168, 102, 222)
+                    StudioTheme::EMERALD_FILL
                 },
-                Color::from_rgba(128, 246, 182, 165),
+                Color::new(0.36, 0.92, 0.68, 0.68),
                 WHITE,
             )
         } else if active {
             (
                 if hov {
-                    Color::from_rgba(44, 152, 218, 165)
+                    Color::new(0.11, 0.38, 0.62, 0.85)
                 } else {
-                    Color::from_rgba(34, 128, 192, 142)
+                    Color::new(0.09, 0.31, 0.52, 0.78)
                 },
-                Color::from_rgba(112, 218, 255, 168),
-                Color::from_rgba(246, 252, 255, 255),
+                Color::new(0.32, 0.76, 0.98, 0.68),
+                StudioTheme::TEXT_PRIMARY,
             )
         } else {
             (
                 if hov {
-                    Color::from_rgba(255, 255, 255, 32)
+                    Color::new(0.11, 0.15, 0.22, 0.96)
                 } else {
-                    Color::from_rgba(16, 22, 34, 175)
+                    Color::new(0.075, 0.102, 0.154, 0.92)
                 },
-                Color::from_rgba(255, 255, 255, if hov { 52 } else { 22 }),
-                Color::from_rgba(214, 226, 244, 242),
+                if hov {
+                    StudioTheme::BORDER_STRONG
+                } else {
+                    StudioTheme::BORDER_DEFAULT
+                },
+                StudioTheme::TEXT_PRIMARY,
             )
         };
         self.draw_card(ui, x, y, w, h, bg, border);
-        ui.text(label)
+        ui.fill_rect(
+            self.rect(x + 1.0, y + 1.0, (w - 2.0).max(0.0), 1.0),
+            Color::new(1.0, 1.0, 1.0, 0.06),
+        );
+        let mut tb = ui
+            .text(label)
             .pos(self.ux(x + w * 0.5), self.uy(y + h * 0.5))
             .anchor(0.5, 0.5)
             .no_baseline()
             .max_width(self.us((w - 14.0).max(10.0)))
             .size(self.tsz(font_px))
-            .color(txt_col)
-            .draw();
+            .color(txt_col);
+        if primary_emerald || active {
+            tb.draw_using(&BOLD_FONT);
+        } else {
+            tb.draw();
+        }
         hov && self.clicked
     }
 }

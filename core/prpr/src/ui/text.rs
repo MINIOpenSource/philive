@@ -328,7 +328,7 @@ static TEXTURE_DIM: Lazy<u32> = Lazy::new(|| unsafe {
     use miniquad::gl::*;
     let mut size = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mut size);
-    (size as u32).min(2048)
+    (size as u32).min(4096)
 });
 
 #[derive(Clone)]
@@ -401,6 +401,16 @@ impl TextPainter {
                         flushed = true;
                     }
                     use miniquad::gl::*;
+                    const GL_ACTIVE_TEXTURE_ENUM: u32 = 0x84E0;
+                    const GL_TEXTURE_BINDING_2D_ENUM: u32 = 0x8069;
+                    let mut prev_active: GLint = 0;
+                    let mut prev_tex: GLint = 0;
+                    let mut prev_unpack: GLint = 4;
+                    glGetIntegerv(GL_ACTIVE_TEXTURE_ENUM, &mut prev_active);
+                    glActiveTexture(GL_TEXTURE0);
+                    glGetIntegerv(GL_TEXTURE_BINDING_2D_ENUM, &mut prev_tex);
+                    glGetIntegerv(GL_UNPACK_ALIGNMENT, &mut prev_unpack);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
                     glBindTexture(GL_TEXTURE_2D, self.cache_texture.raw_miniquad_texture_handle().gl_internal_id());
                     self.data_buffer.clear();
                     self.data_buffer.reserve(tex_data.len() * 4);
@@ -428,6 +438,9 @@ impl TextPainter {
                         GL_UNSIGNED_BYTE,
                         self.data_buffer.as_ptr() as _,
                     );
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack);
+                    glBindTexture(GL_TEXTURE_2D, prev_tex as GLuint);
+                    glActiveTexture(prev_active as GLenum);
                 },
                 |vertex| {
                     let pos = &vertex.pixel_coords;
@@ -471,6 +484,9 @@ impl TextPainter {
     }
 
     fn redraw(&self, tr: Matrix) {
+        if self.vertices_buffer.is_empty() {
+            return;
+        }
         let gl = unsafe { get_internal_gl() }.quad_gl;
         gl.texture(Some(self.cache_texture));
         for vertices in self.vertices_buffer.chunks_exact(4) {

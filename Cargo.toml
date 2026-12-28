@@ -12,6 +12,7 @@ members = [
     "apps/plr",
     "apps/pld",
     "apps/plh",
+    "apps/plp",
 ]
 resolver = "2"
 

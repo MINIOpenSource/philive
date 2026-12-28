@@ -10,6 +10,7 @@ pub struct MusicParams {
     pub loop_mix_time: f64,
     pub amplifier: f32,
     pub playback_rate: f64,
+    pub pitch_preserve: bool,
     pub command_buffer_size: usize,
 }
 impl Default for MusicParams {
@@ -18,6 +19,7 @@ impl Default for MusicParams {
             loop_mix_time: -1.,
             amplifier: 1.,
             playback_rate: 1.,
+            pitch_preserve: false,
             command_buffer_size: 16,
         }
     }
@@ -45,6 +47,102 @@ enum MusicCommand {
     FadeIn(f64),
     FadeOut(f64),
 }
+#[cfg(feature = "stretch")]
+struct StretchState {
+    stretcher: signalsmith_stretch_rust::Stretcher,
+    sample_rate: u32,
+    in_pos: f64,
+    in_frac: f64,
+    needs_seek: bool,
+    in_l: Vec<f32>,
+    in_r: Vec<f32>,
+    out_l: Vec<f32>,
+    out_r: Vec<f32>,
+}
+
+#[cfg(feature = "stretch")]
+impl StretchState {
+    fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8000);
+        let cfg = signalsmith_stretch_rust::Config::from_cheaper_preset(2, sr);
+        let stretcher = signalsmith_stretch_rust::Stretcher::new(cfg);
+        Self {
+            stretcher,
+            sample_rate: sr,
+            in_pos: 0.0,
+            in_frac: 0.0,
+            needs_seek: true,
+            in_l: Vec::with_capacity(8192),
+            in_r: Vec::with_capacity(8192),
+            out_l: Vec::with_capacity(4096),
+            out_r: Vec::with_capacity(4096),
+        }
+    }
+
+    fn prime_seek(&mut self, clip: &AudioClip, target_sec: f64, rate: f64) {
+        self.stretcher.reset();
+        let sr = self.sample_rate as f64;
+        let in_lat = self.stretcher.input_latency();
+        let out_lat = self.stretcher.output_latency();
+        let pre_in = (in_lat + (out_lat as f64 * rate).round() as usize).max(1);
+        self.in_l.resize(pre_in, 0.0);
+        self.in_r.resize(pre_in, 0.0);
+        let start_sec = target_sec - (out_lat as f64 * rate) / sr;
+        let clip_len = clip.length();
+        for i in 0..pre_in {
+            let t = start_sec + i as f64 / sr;
+            if t >= 0.0 && t < clip_len {
+                if let Some(f) = clip.sample(t) {
+                    self.in_l[i] = f.0;
+                    self.in_r[i] = f.1;
+                    continue;
+                }
+            }
+            self.in_l[i] = 0.0;
+            self.in_r[i] = 0.0;
+        }
+        self.stretcher
+            .seek_with_rate(&[&self.in_l[..pre_in], &self.in_r[..pre_in]], rate);
+        self.in_pos = target_sec + in_lat as f64 / sr;
+        self.in_frac = 0.0;
+        self.needs_seek = false;
+    }
+
+    fn process_block(&mut self, clip: &AudioClip, target_sec: f64, rate: f64, out_n: usize) {
+        if self.needs_seek {
+            self.prime_seek(clip, target_sec, rate);
+        }
+        let sr = self.sample_rate as f64;
+        let exact_in = out_n as f64 * rate + self.in_frac;
+        let in_n = exact_in.floor() as usize;
+        self.in_frac = exact_in - in_n as f64;
+
+        self.in_l.resize(in_n, 0.0);
+        self.in_r.resize(in_n, 0.0);
+        self.out_l.resize(out_n, 0.0);
+        self.out_r.resize(out_n, 0.0);
+
+        let clip_len = clip.length();
+        for i in 0..in_n {
+            let t = self.in_pos + i as f64 / sr;
+            if t >= 0.0 && t < clip_len {
+                if let Some(f) = clip.sample(t) {
+                    self.in_l[i] = f.0;
+                    self.in_r[i] = f.1;
+                    continue;
+                }
+            }
+            self.in_l[i] = 0.0;
+            self.in_r[i] = 0.0;
+        }
+        self.in_pos += in_n as f64 / sr;
+
+        let inputs: [&[f32]; 2] = [&self.in_l[..in_n], &self.in_r[..in_n]];
+        let mut outputs: [&mut [f32]; 2] = [&mut self.out_l[..out_n], &mut self.out_r[..out_n]];
+        self.stretcher.process(&inputs, &mut outputs);
+    }
+}
+
 pub(crate) struct MusicRenderer {
     clip: AudioClip,
     settings: MusicParams,
@@ -58,6 +156,8 @@ pub(crate) struct MusicRenderer {
 
     fade_time: i32,
     fade_current: i32,
+    #[cfg(feature = "stretch")]
+    stretch: Option<StretchState>,
 }
 impl MusicRenderer {
     fn prepare(&mut self, sample_rate: u32) {
@@ -88,6 +188,10 @@ impl MusicRenderer {
                 MusicCommand::SeekTo(position) => {
                     self.index = (position * sample_rate as f64 / self.settings.playback_rate)
                         .round() as usize;
+                    #[cfg(feature = "stretch")]
+                    if let Some(st) = &mut self.stretch {
+                        st.needs_seek = true;
+                    }
                 }
                 MusicCommand::SetLowPass(low_pass) => {
                     self.low_pass = low_pass;
@@ -182,6 +286,42 @@ impl Renderer for MusicRenderer {
         self.prepare(sample_rate);
         if !self.paused {
             let delta = 1. / sample_rate as f64 * self.settings.playback_rate;
+            #[cfg(feature = "stretch")]
+            if self.settings.pitch_preserve
+                && (self.settings.playback_rate - 1.0).abs() > 1e-3
+                && self.settings.loop_mix_time < 0.0
+            {
+                let out_n = data.len();
+                let target_sec = self.index as f64 * delta;
+                if target_sec >= self.clip.length() {
+                    self.paused = true;
+                    return;
+                }
+                let need_new = self
+                    .stretch
+                    .as_ref()
+                    .map_or(true, |st| st.sample_rate != sample_rate);
+                if need_new {
+                    self.stretch = Some(StretchState::new(sample_rate));
+                }
+                let rate = self.settings.playback_rate;
+                let amp = self.settings.amplifier;
+                if let Some(mut st) = self.stretch.take() {
+                    st.process_block(&self.clip, target_sec, rate, out_n);
+                    for (i, sample) in data.iter_mut().enumerate() {
+                        let f = Frame(st.out_l[i] * amp, st.out_r[i] * amp);
+                        *sample += self.update_and_get(f).avg();
+                    }
+                    self.stretch = Some(st);
+                }
+                self.index += out_n;
+                if let Some(state) = self.state.upgrade() {
+                    state
+                        .position
+                        .store(self.position(delta).to_bits(), Ordering::Relaxed);
+                }
+                return;
+            }
             let mut position = self.index as f64 * delta;
             for sample in data.iter_mut() {
                 if let Some(frame) = self.frame(position, delta) {
@@ -203,6 +343,44 @@ impl Renderer for MusicRenderer {
         self.prepare(sample_rate);
         if !self.paused {
             let delta = 1. / sample_rate as f64 * self.settings.playback_rate as f64;
+            #[cfg(feature = "stretch")]
+            if self.settings.pitch_preserve
+                && (self.settings.playback_rate - 1.0).abs() > 1e-3
+                && self.settings.loop_mix_time < 0.0
+            {
+                let out_n = data.len() / 2;
+                let target_sec = self.index as f64 * delta;
+                if target_sec >= self.clip.length() {
+                    self.paused = true;
+                    return;
+                }
+                let need_new = self
+                    .stretch
+                    .as_ref()
+                    .map_or(true, |st| st.sample_rate != sample_rate);
+                if need_new {
+                    self.stretch = Some(StretchState::new(sample_rate));
+                }
+                let rate = self.settings.playback_rate;
+                let amp = self.settings.amplifier;
+                if let Some(mut st) = self.stretch.take() {
+                    st.process_block(&self.clip, target_sec, rate, out_n);
+                    for (i, sample) in data.chunks_exact_mut(2).enumerate() {
+                        let f = Frame(st.out_l[i] * amp, st.out_r[i] * amp);
+                        let frame = self.update_and_get(f);
+                        sample[0] += frame.0;
+                        sample[1] += frame.1;
+                    }
+                    self.stretch = Some(st);
+                }
+                self.index += out_n;
+                if let Some(state) = self.state.upgrade() {
+                    state
+                        .position
+                        .store(self.position(delta).to_bits(), Ordering::Relaxed);
+                }
+                return;
+            }
             let mut position = self.index as f64 * delta;
             for sample in data.chunks_exact_mut(2) {
                 if let Some(frame) = self.frame(position, delta) {
@@ -244,6 +422,8 @@ impl Music {
 
             fade_time: 0,
             fade_current: 0,
+            #[cfg(feature = "stretch")]
+            stretch: None,
         };
         (Self { shared: arc, tx }, renderer)
     }

@@ -9,6 +9,7 @@
 - **PLR（PhiLive Renderer）**：画面渲染与输出端（支持 Spout2 与 Syphon 输出）。
 - **PLD（PhiLive Dashboard）**：导播控制台。
 - **PLH（PhiLive Hub）**：服务端、渲染器与导播控制台一体化版本。
+- **PLP（PhiLive Player）**：独立回放播放器与判定调试器。
 - **bili-relay**：哔哩哔哩直播开放平台代签中转守护程序。
 
 ### 画面分区
@@ -29,7 +30,7 @@
 | iOS / iPadOS (`arm64`) | `PLC-<ver>-ios-arm64.ipa` |
 | HarmonyOS (`arm64`) | `PLC-<ver>-ohos-arm64.hap` |
 
-### `PLS` / `PLR` / `PLD` / `PLH`
+### `PLS` / `PLR` / `PLD` / `PLH` / `PLP`
 
 | 平台 | 文件名 |
 | :--- | :--- |
@@ -48,6 +49,7 @@
 │   ├── plr/           # PLR
 │   ├── pld/           # PLD
 │   ├── plh/           # PLH
+│   ├── plp/           # PLP
 │   └── bili-relay/    # B 站开放平台代签服务 (Go)
 ├── core/              # prpr 引擎与基础库
 ├── platforms/         # Android / HarmonyOS / iOS 工程

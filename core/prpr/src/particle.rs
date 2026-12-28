@@ -714,7 +714,9 @@ impl Emitter {
             }
         }
 
-        self.bindings.vertex_buffers[1].update(ctx, &self.gpu_particles[..]);
+        if !self.gpu_particles.is_empty() {
+            self.bindings.vertex_buffers[1].update(ctx, &self.gpu_particles[..]);
+        }
     }
 
     /// Immediately emit N particles, ignoring "emitting" and "amount" params of EmitterConfig
@@ -723,6 +725,12 @@ impl Emitter {
             self.emit_particle(pos);
             self.particles_spawned += 1;
         }
+    }
+
+    pub fn clear(&mut self) {
+        self.gpu_particles.clear();
+        self.cpu_counterpart.clear();
+        self.particles_spawned = 0;
     }
 
     fn perform_render_pass(&mut self, quad_gl: &QuadGl, ctx: &mut Context) {
@@ -796,6 +804,9 @@ impl Emitter {
         self.position = pos;
 
         self.update(ctx, dt);
+        if self.gpu_particles.is_empty() {
+            return;
+        }
 
         self.setup_render_pass(quad_gl, ctx);
         self.perform_render_pass(quad_gl, ctx);

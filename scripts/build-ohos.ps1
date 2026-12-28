@@ -1,6 +1,6 @@
 param(
-    [string]$Version = "0.3.0",
-    [string[]]$Roles = @("PLC", "PLS", "PLR", "PLD", "PLH"),
+    [string]$Version = "0.3.1",
+    [string[]]$Roles = @("PLC", "PLS", "PLR", "PLD", "PLH", "PLP"),
     [string]$HdcTarget = ""
 )
 $ErrorActionPreference = "Stop"
@@ -34,6 +34,7 @@ $roleConfigs = @{
     "PLR" = @{ Feature = "video,ohos-plr"; Bundle = "org.miniopensource.philive.renderer";  Label = "PhiLive Renderer" }
     "PLD" = @{ Feature = "video,ohos-pld"; Bundle = "org.miniopensource.philive.dashboard"; Label = "PhiLive Dashboard" }
     "PLH" = @{ Feature = "video,ohos-plh"; Bundle = "org.miniopensource.philive.hub";       Label = "PhiLive Hub" }
+    "PLP" = @{ Feature = "video,ohos-plp"; Bundle = "org.miniopensource.philive.player";    Label = "PhiLive Player" }
 }
 
 try {

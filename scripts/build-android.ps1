@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "0.3.1",
     [string[]]$Abis = @("arm64-v8a", "armeabi-v7a"),
     [string]$SdkRoot = "D:\android-sdk",
     [switch]$Install

@@ -212,11 +212,11 @@ pub fn execute_studio_command_locally(cmd: StudioCommand) {
             let m = match raw {
                 0 => JudgeMode::Default,
                 2 => JudgeMode::Challenge,
-                _ => JudgeMode::Phigros,
+                _ => JudgeMode::Enhanced,
             };
             let lbl = match m {
                 JudgeMode::Default => "默认",
-                JudgeMode::Phigros => "Phigros",
+                JudgeMode::Enhanced => "增强判定",
                 JudgeMode::Challenge => "课题模式",
             };
             crate::mirror::set_host_tournament_judge_mode(m);
@@ -398,7 +398,7 @@ pub fn execute_studio_command_locally(cmd: StudioCommand) {
         }
         StudioCommand::ClearPlm => {
             crate::meta_window::clear_plm();
-            crate::mirror::push_director_toast("已清空 PLM（队列 / 弹幕 / 动态）", ToastKind::Info);
+            crate::mirror::push_director_toast("已清空 PLM", ToastKind::Info);
         }
         StudioCommand::BiliUpdateConfig {
             app_id,
@@ -1228,7 +1228,7 @@ impl crate::scene::Scene for PlsStatusScene {
             .draw_using(&BOLD_FONT);
 
         let is_tm = crate::mirror::host_tournament_mode();
-        let mode_lbl = if is_tm { "模式: 赛事模式 (点击切换)" } else { "模式: 普通模式 (点击切换)" };
+        let mode_lbl = if is_tm { "模式: 赛事模式" } else { "模式: 普通模式" };
         let btn_r = Rect::new(card.right() - 0.56, card.y + 0.04, 0.50, 0.08);
         self.btn_mode.set(ui, btn_r);
         ui.fill_rect(
@@ -1296,9 +1296,7 @@ impl crate::scene::Scene for PlsStatusScene {
 /// only this lightweight control/status window instead of blitting the full game frame.
 #[cfg(feature = "server")]
 pub struct PlrControlPanel {
-    icon_tex: Option<macroquad::prelude::Texture2D>,
-    icon_medium_tex: Option<macroquad::prelude::Texture2D>,
-    icon_micro_tex: Option<macroquad::prelude::Texture2D>,
+    icons: crate::studio_ui::StudioIcons,
     addr_input: String,
     addr_focused: bool,
     toast: Option<(String, Instant)>,
@@ -1314,25 +1312,8 @@ impl Default for PlrControlPanel {
 #[cfg(feature = "server")]
 impl PlrControlPanel {
     pub fn new() -> Self {
-        use macroquad::prelude::{FilterMode, Texture2D};
-        let load_icon = |name: &str| {
-            crate::embedded_assets::read_asset(name)
-                .and_then(|b| image::load_from_memory(&b).ok())
-                .map(|img| {
-                    let rgba = img.to_rgba8();
-                    let tex = Texture2D::from_rgba8(
-                        rgba.width() as u16,
-                        rgba.height() as u16,
-                        rgba.as_raw(),
-                    );
-                    tex.set_filter(FilterMode::Linear);
-                    tex
-                })
-        };
         Self {
-            icon_tex: load_icon("icon.png"),
-            icon_medium_tex: load_icon("icon_medium.png"),
-            icon_micro_tex: load_icon("icon_micro.png"),
+            icons: crate::studio_ui::StudioIcons::default(),
             addr_input: get_studio_target_server().unwrap_or_default(),
             addr_focused: false,
             toast: None,
@@ -1347,7 +1328,7 @@ impl PlrControlPanel {
         let trimmed = self.addr_input.trim().to_string();
         if trimmed.is_empty() {
             set_studio_target_server(None);
-            self.set_toast("已切换为局域网自动发现 PLS");
+            self.set_toast("自动发现 PLS");
         } else {
             set_studio_target_server(Some(trimmed.clone()));
             self.set_toast(format!("正在连接 PLS: {trimmed}"));
@@ -1382,308 +1363,162 @@ impl PlrControlPanel {
     }
 
     pub fn render(&mut self, painter: &mut crate::ui::TextPainter, fps: u32) {
-        use crate::core::{BOLD_FONT, PGR_FONT};
-        use crate::ext::ScaleType;
+        use crate::core::{BOLD_FONT, CODE_FONT};
         use crate::mirror::{
             copy_text_to_clipboard, get_connected_peer, host_tournament_mode, is_in_game_scene,
             list_hub_clients,
         };
+        use crate::studio_ui::{BtnStyle, StudioCtx, StudioTheme, STUDIO_TITLEBAR_H};
         use macroquad::prelude::*;
 
         self.poll_text_input();
 
-        const TITLEBAR_H: f32 = 34.0;
-        const CAPTION_BTN_W: f32 = 36.0;
-        const CAPTION_TOTAL_W: f32 = CAPTION_BTN_W * 2.0;
-
-        let has_right_captions =
-            cfg!(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))));
-        let right_cap_w = if has_right_captions { CAPTION_TOTAL_W } else { 0.0 };
-
-        let win_w = screen_width().max(320.0);
-        let win_h = screen_height().max(220.0);
-        let dpi = unsafe { get_internal_gl() }
-            .quad_context
-            .dpi_scale()
-            .clamp(1.0, 4.0);
-        #[cfg(any(
-            target_os = "windows",
-            target_os = "macos",
-            all(target_os = "linux", not(target_env = "ohos"))
-        ))]
-        miniquad::native::custom_chrome::set_metrics(
-            (TITLEBAR_H * dpi).round() as i32,
-            (right_cap_w * dpi).round() as i32,
-        );
-
-        let sw = (win_w / dpi).max(300.0);
-        let sh = (win_h / dpi).max(200.0);
-        let (mx_p, my_p) = mouse_position();
-        let mx = mx_p / dpi;
-        let my = my_p / dpi;
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
-
+        let ctx = StudioCtx::new();
         set_default_camera();
-        clear_background(Color::from_rgba(10, 14, 22, 255));
+        clear_background(StudioTheme::BG_APP);
 
-        let mut ui = crate::ui::Ui::new(painter, Some((0, 0, win_w.round() as i32, win_h.round() as i32)));
+        let mut ui = crate::ui::Ui::new(
+            painter,
+            Some((0, 0, ctx.win_w.round() as i32, ctx.win_h.round() as i32)),
+        );
         set_camera(&ui.camera());
 
-        let top = ui.top;
-        let px_x = |x: f32| -1.0 + (x / sw) * 2.0;
-        let px_y = |y: f32| -top + (y / sh) * (2.0 * top);
-        let px_w = |w: f32| (w / sw) * 2.0;
-        let px_h = |h: f32| (h / sh) * (2.0 * top);
-        let px_rect = |x: f32, y: f32, w: f32, h: f32| Rect::new(px_x(x), px_y(y), px_w(w), px_h(h));
-        let font_sz = |px: f32| (px / sh) * (2.0 * top) * 16.5;
-        let in_box = |x: f32, y: f32, w: f32, h: f32| mx >= x && mx <= x + w && my >= y && my <= y + h;
-
-        let draw_card = |ui: &mut crate::ui::Ui, x: f32, y: f32, w: f32, h: f32| {
-            let r = px_rect(x, y, w, h);
-            ui.fill_rect(r, Color::from_rgba(18, 24, 38, 242));
-            let b = Color::from_rgba(255, 255, 255, 24);
-            ui.fill_rect(px_rect(x, y, w, 1.0), b);
-            ui.fill_rect(px_rect(x, y + h - 1.0, w, 1.0), b);
-            ui.fill_rect(px_rect(x, y, 1.0, h), b);
-            ui.fill_rect(px_rect(x + w - 1.0, y, 1.0, h), b);
-        };
-
-        let draw_btn = |ui: &mut crate::ui::Ui,
-                        x: f32,
-                        y: f32,
-                        w: f32,
-                        h: f32,
-                        label: &str,
-                        active: bool|
-         -> bool {
-            let hovered = in_box(x, y, w, h);
-            let bg = if active {
-                if hovered {
-                    Color::from_rgba(52, 132, 224, 245)
-                } else {
-                    Color::from_rgba(40, 114, 204, 232)
-                }
-            } else if hovered {
-                Color::from_rgba(44, 56, 82, 245)
-            } else {
-                Color::from_rgba(28, 36, 54, 235)
-            };
-            ui.fill_rect(px_rect(x, y, w, h), bg);
-            let b = if active {
-                Color::from_rgba(130, 200, 255, 160)
-            } else {
-                Color::from_rgba(255, 255, 255, 34)
-            };
-            ui.fill_rect(px_rect(x, y, w, 1.0), b);
-            ui.fill_rect(px_rect(x, y + h - 1.0, w, 1.0), b);
-            ui.fill_rect(px_rect(x, y, 1.0, h), b);
-            ui.fill_rect(px_rect(x + w - 1.0, y, 1.0, h), b);
-            ui.text(label)
-                .pos(px_x(x + w * 0.5), px_y(y + h * 0.5))
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .max_width(px_w(w - 8.0))
-                .size(font_sz(11.0))
-                .color(Color::from_rgba(236, 244, 255, 250))
-                .draw_using(&BOLD_FONT);
-            clicked && hovered
-        };
-
-        // ===== Frameless Custom Titlebar =====
         let pls_ep = connected_pls_endpoint();
-        ui.fill_rect(px_rect(0.0, 0.0, sw, TITLEBAR_H), Color::from_rgba(6, 9, 16, 228));
-        ui.fill_rect(px_rect(0.0, TITLEBAR_H - 1.0, sw, 1.0), Color::from_rgba(255, 255, 255, 22));
-        let tcy = TITLEBAR_H * 0.5;
-        let mut tx = if cfg!(target_os = "macos") { 74.0 } else { 10.0 };
-        let icon_phys = (18.0 * dpi).round();
-        let chosen_icon = if icon_phys <= 32.0 {
-            self.icon_micro_tex.or(self.icon_medium_tex).or(self.icon_tex)
-        } else if icon_phys <= 72.0 {
-            self.icon_medium_tex.or(self.icon_tex)
+        let pill_txt = if pls_ep.is_some() {
+            format!("已连接 · {fps} FPS")
         } else {
-            self.icon_tex
+            format!("连接中 · {fps} FPS")
         };
-        if let Some(icon) = chosen_icon {
-            let ir = px_rect(tx, tcy - 9.0, 18.0, 18.0);
-            ui.fill_rect(ir, (icon, ir, ScaleType::Fit, WHITE));
-            tx += 24.0;
-        }
-        ui.text("PhiLive Renderer")
-            .pos(px_x(tx), px_y(tcy))
-            .anchor(0.0, 0.5)
-            .no_baseline()
-            .size(font_sz(12.2))
-            .color(WHITE)
-            .draw_using(&BOLD_FONT);
-        tx += 108.0;
-
-        let badge_w = 100.0;
-        let badge_h = 20.0;
-        let (badge_bg, badge_fg, badge_txt) = if pls_ep.is_some() {
+        let pill_style = if pls_ep.is_some() {
             (
-                Color::from_rgba(22, 74, 52, 225),
-                Color::from_rgba(128, 242, 180, 255),
-                format!("已连接 · {fps} FPS"),
+                StudioTheme::EMERALD,
+                Color::new(0.06, 0.28, 0.20, 0.72),
+                Color::new(0.20, 0.83, 0.60, 0.45),
             )
         } else {
             (
-                Color::from_rgba(78, 56, 24, 225),
-                Color::from_rgba(255, 214, 130, 255),
-                format!("连接中 · {fps} FPS"),
+                StudioTheme::AMBER,
+                Color::new(0.30, 0.21, 0.08, 0.72),
+                Color::new(0.98, 0.75, 0.14, 0.45),
             )
         };
-        let max_badge_x = sw - right_cap_w - badge_w - 8.0;
-        let bx = tx.min(max_badge_x).max(tx);
-        if bx + badge_w <= sw - right_cap_w - 4.0 {
-            ui.fill_rect(px_rect(bx, tcy - badge_h * 0.5, badge_w, badge_h), badge_bg);
-            ui.text(badge_txt)
-                .pos(px_x(bx + badge_w * 0.5), px_y(tcy))
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .size(font_sz(10.0))
-                .color(badge_fg)
-                .draw_using(&BOLD_FONT);
-        }
+        let _ = ctx.draw_window_titlebar(
+            &mut ui,
+            &mut self.icons,
+            "PhiLive Renderer",
+            "PLR",
+            None,
+            Some((&pill_txt, pill_style.0, pill_style.1, pill_style.2)),
+            false,
+            true,
+        );
 
-        // Minimize `—` & Close `×` caption buttons (Windows & Linux; macOS uses native traffic lights)
-        if has_right_captions {
-            let bx_min = sw - CAPTION_TOTAL_W;
-            let bx_cls = bx_min + CAPTION_BTN_W;
-            if in_box(bx_min, 0.0, CAPTION_BTN_W, TITLEBAR_H) {
-                ui.fill_rect(
-                    px_rect(bx_min, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
-                    Color::from_rgba(255, 255, 255, 24),
-                );
-                if clicked {
-                    miniquad::native::custom_chrome::minimize();
-                }
-            }
-            if in_box(bx_cls, 0.0, CAPTION_BTN_W, TITLEBAR_H) {
-                ui.fill_rect(
-                    px_rect(bx_cls, 0.0, CAPTION_BTN_W, TITLEBAR_H - 1.0),
-                    Color::from_rgba(232, 17, 35, 238),
-                );
-                if clicked {
-                    miniquad::native::custom_chrome::close();
-                }
-            }
-            let ico_col = Color::from_rgba(236, 242, 252, 238);
-            ui.fill_rect(px_rect(bx_min + CAPTION_BTN_W * 0.5 - 5.0, tcy, 10.0, 1.2), ico_col);
-            ui.text("×")
-                .pos(px_x(bx_cls + CAPTION_BTN_W * 0.5), px_y(tcy - 0.5))
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .size(font_sz(14.5))
-                .color(ico_col)
-                .draw_using(&PGR_FONT);
-        }
-
+        let sw = ctx.lw;
+        let sh = ctx.lh;
         let pad = 12.0;
-        let cw = sw - pad * 2.0;
-        let mut y = TITLEBAR_H + 10.0;
+        let cw = (sw - pad * 2.0).max(160.0);
+        let mut y = STUDIO_TITLEBAR_H + 10.0;
 
         // ===== Card 1: PLS Connection =====
-        let c1_h = 78.0;
-        draw_card(&mut ui, pad, y, cw, c1_h);
-        ui.text("PLS 连接")
-            .pos(px_x(pad + 10.0), px_y(y + 13.0))
-            .anchor(0.0, 0.5)
-            .no_baseline()
-            .size(font_sz(11.0))
-            .color(Color::from_rgba(150, 200, 255, 240))
-            .draw_using(&BOLD_FONT);
+        let c1_h = 80.0;
+        ctx.card(&mut ui, pad, y, cw, c1_h, StudioTheme::BG_CARD, StudioTheme::BORDER_SUBTLE);
+        ctx.section_header(&mut ui, pad + 10.0, y + 14.0, cw - 20.0, "PLS 连接", "");
 
         let conn_desc = match &pls_ep {
             Some(ep) => format!("当前节点: {ep}"),
             None => match get_studio_target_server() {
-                Some(t) => format!("正在连接指定地址: {t}"),
-                None => format!("正在自动发现局域网 PLS (:{STUDIO_BUS_PORT})"),
+                Some(t) => format!("指定节点: {t}"),
+                None => format!("自动发现 (:{STUDIO_BUS_PORT})"),
             },
         };
         ui.text(conn_desc)
-            .pos(px_x(pad + 10.0), px_y(y + 30.0))
+            .pos(ctx.ux(pad + 10.0), ctx.uy(y + 31.0))
             .anchor(0.0, 0.5)
             .no_baseline()
-            .max_width(px_w(cw - 20.0))
-            .size(font_sz(10.4))
-            .color(Color::from_rgba(218, 232, 248, 240))
-            .draw_using(&PGR_FONT);
+            .max_width(ctx.us(cw - 20.0))
+            .size(ctx.tsz(10.6))
+            .color(StudioTheme::TEXT_SECONDARY)
+            .draw_using(&CODE_FONT);
 
         let inp_x = pad + 10.0;
-        let inp_y = y + 44.0;
+        let inp_y = y + 46.0;
         let btn_w = 48.0;
         let inp_w = (cw - 20.0 - btn_w * 2.0 - 12.0).max(90.0);
-        let inp_h = 24.0;
-        if clicked {
-            if in_box(inp_x, inp_y, inp_w, inp_h) {
+        let inp_h = 25.0;
+        let inp_hov = ctx.hovered(inp_x, inp_y, inp_w, inp_h);
+        if ctx.clicked {
+            if inp_hov {
                 self.addr_focused = true;
-            } else if !in_box(inp_x + inp_w + 6.0, inp_y, btn_w, inp_h) {
+            } else if !ctx.hovered(inp_x + inp_w + 6.0, inp_y, btn_w, inp_h) {
                 self.addr_focused = false;
             }
         }
-        ui.fill_rect(
-            px_rect(inp_x, inp_y, inp_w, inp_h),
-            Color::from_rgba(10, 14, 24, 245),
+        ctx.card(
+            &mut ui,
+            inp_x,
+            inp_y,
+            inp_w,
+            inp_h,
+            StudioTheme::BG_INPUT,
+            if self.addr_focused {
+                StudioTheme::BORDER_ACCENT
+            } else if inp_hov {
+                StudioTheme::BORDER_STRONG
+            } else {
+                StudioTheme::BORDER_DEFAULT
+            },
         );
-        let inp_border = if self.addr_focused {
-            Color::from_rgba(100, 185, 255, 220)
-        } else {
-            Color::from_rgba(255, 255, 255, 36)
-        };
-        ui.fill_rect(px_rect(inp_x, inp_y, inp_w, 1.0), inp_border);
-        ui.fill_rect(px_rect(inp_x, inp_y + inp_h - 1.0, inp_w, 1.0), inp_border);
-        ui.fill_rect(px_rect(inp_x, inp_y, 1.0, inp_h), inp_border);
-        ui.fill_rect(px_rect(inp_x + inp_w - 1.0, inp_y, 1.0, inp_h), inp_border);
-        let disp_txt = if self.addr_input.is_empty() && !self.addr_focused {
-            "留空自动发现，或输入 IP:端口".to_string()
+        let (disp_txt, disp_col) = if self.addr_input.is_empty() && !self.addr_focused {
+            ("IP:端口".to_string(), StudioTheme::TEXT_MUTED)
         } else if self.addr_focused {
-            format!("{}|", self.addr_input)
+            (format!("{}|", self.addr_input), StudioTheme::TEXT_PRIMARY)
         } else {
-            self.addr_input.clone()
-        };
-        let disp_col = if self.addr_input.is_empty() && !self.addr_focused {
-            Color::from_rgba(120, 140, 168, 200)
-        } else {
-            Color::from_rgba(235, 244, 255, 250)
+            (self.addr_input.clone(), StudioTheme::TEXT_PRIMARY)
         };
         ui.text(disp_txt)
-            .pos(px_x(inp_x + 8.0), px_y(inp_y + inp_h * 0.5))
+            .pos(ctx.ux(inp_x + 8.0), ctx.uy(inp_y + inp_h * 0.5))
             .anchor(0.0, 0.5)
             .no_baseline()
-            .max_width(px_w(inp_w - 12.0))
-            .size(font_sz(10.4))
+            .max_width(ctx.us(inp_w - 14.0))
+            .size(ctx.tsz(10.6))
             .color(disp_col)
-            .draw_using(&PGR_FONT);
+            .draw_using(&CODE_FONT);
 
-        if draw_btn(&mut ui, inp_x + inp_w + 6.0, inp_y, btn_w, inp_h, "连接", true) {
+        if ctx.button(
+            &mut ui,
+            inp_x + inp_w + 6.0,
+            inp_y,
+            btn_w,
+            inp_h,
+            "连接",
+            BtnStyle::Primary,
+            true,
+            11.0,
+        ) {
             self.apply_addr_connect();
         }
-        if draw_btn(
+        if ctx.button(
             &mut ui,
             inp_x + inp_w + 6.0 + btn_w + 6.0,
             inp_y,
             btn_w,
             inp_h,
             "自动",
-            false,
+            BtnStyle::Secondary,
+            true,
+            11.0,
         ) {
             self.addr_input.clear();
             self.addr_focused = false;
             set_studio_target_server(None);
-            self.set_toast("已重置为自动发现 PLS");
+            self.set_toast("自动发现 PLS");
         }
         y += c1_h + 8.0;
 
         // ===== Card 2: Broadcast Output =====
         let c2_h = 62.0;
-        draw_card(&mut ui, pad, y, cw, c2_h);
-        ui.text("画面输出")
-            .pos(px_x(pad + 10.0), px_y(y + 14.0))
-            .anchor(0.0, 0.5)
-            .no_baseline()
-            .size(font_sz(11.0))
-            .color(Color::from_rgba(150, 200, 255, 240))
-            .draw_using(&BOLD_FONT);
+        ctx.card(&mut ui, pad, y, cw, c2_h, StudioTheme::BG_CARD, StudioTheme::BORDER_SUBTLE);
+        ctx.section_header(&mut ui, pad + 10.0, y + 15.0, cw - 20.0, "画面输出", "");
 
         let src_btn_lbl = if cfg!(target_os = "macos") {
             "复制 Syphon 源名"
@@ -1692,33 +1527,37 @@ impl PlrControlPanel {
         } else {
             "复制源名: PhiLive"
         };
-        let copy_w = 104.0;
-        if draw_btn(&mut ui, pad + cw - 10.0 - copy_w, y + 6.0, copy_w, 22.0, src_btn_lbl, false) {
+        let copy_w = 108.0;
+        if ctx.button(
+            &mut ui,
+            pad + cw - 10.0 - copy_w,
+            y + 6.0,
+            copy_w,
+            23.0,
+            src_btn_lbl,
+            BtnStyle::Secondary,
+            true,
+            10.8,
+        ) {
             copy_text_to_clipboard("PhiLive");
             self.set_toast("已复制源名: PhiLive");
         }
 
         let out_status = crate::spout_out::get_status_label();
         ui.text(format!("输出状态: {out_status}"))
-            .pos(px_x(pad + 10.0), px_y(y + 42.0))
+            .pos(ctx.ux(pad + 10.0), ctx.uy(y + 42.0))
             .anchor(0.0, 0.5)
             .no_baseline()
-            .max_width(px_w(cw - 20.0))
-            .size(font_sz(10.5))
-            .color(Color::from_rgba(218, 232, 248, 240))
-            .draw_using(&PGR_FONT);
+            .max_width(ctx.us(cw - 20.0))
+            .size(ctx.tsz(10.6))
+            .color(StudioTheme::TEXT_SECONDARY)
+            .draw_using(&CODE_FONT);
         y += c2_h + 8.0;
 
         // ===== Card 3: Live Session Status =====
         let c3_h = 80.0;
-        draw_card(&mut ui, pad, y, cw, c3_h);
-        ui.text("实时状态")
-            .pos(px_x(pad + 10.0), px_y(y + 13.0))
-            .anchor(0.0, 0.5)
-            .no_baseline()
-            .size(font_sz(11.0))
-            .color(Color::from_rgba(150, 200, 255, 240))
-            .draw_using(&BOLD_FONT);
+        ctx.card(&mut ui, pad, y, cw, c3_h, StudioTheme::BG_CARD, StudioTheme::BORDER_SUBTLE);
+        ctx.section_header(&mut ui, pad + 10.0, y + 14.0, cw - 20.0, "实时状态", "");
 
         let mode_str = if host_tournament_mode() { "赛事模式" } else { "普通模式" };
         let play_str = if is_in_game_scene() { "正在渲染谱面" } else { "待机" };
@@ -1740,41 +1579,41 @@ impl PlrControlPanel {
         ];
         for (idx, line) in status_lines.iter().enumerate() {
             ui.text(line)
-                .pos(px_x(pad + 10.0), px_y(y + 31.0 + idx as f32 * 16.5))
+                .pos(ctx.ux(pad + 10.0), ctx.uy(y + 32.0 + idx as f32 * 16.5))
                 .anchor(0.0, 0.5)
                 .no_baseline()
-                .max_width(px_w(cw - 20.0))
-                .size(font_sz(10.4))
-                .color(Color::from_rgba(214, 228, 246, 240))
-                .draw_using(&PGR_FONT);
+                .max_width(ctx.us(cw - 20.0))
+                .size(ctx.tsz(10.5))
+                .color(StudioTheme::TEXT_SECONDARY)
+                .draw_using(&CODE_FONT);
         }
 
         // ===== Toast Footer =====
         if let Some((ref msg, ts)) = self.toast {
             if ts.elapsed() < Duration::from_secs(3) {
                 let ty = sh - 26.0;
-                ui.fill_rect(
-                    px_rect(pad, ty, cw, 20.0),
-                    Color::from_rgba(32, 72, 120, 235),
+                ctx.card(
+                    &mut ui,
+                    pad,
+                    ty,
+                    cw,
+                    20.0,
+                    StudioTheme::ACCENT_FILL,
+                    StudioTheme::BORDER_ACCENT,
                 );
                 ui.text(msg)
-                    .pos(px_x(pad + cw * 0.5), px_y(ty + 10.0))
+                    .pos(ctx.ux(pad + cw * 0.5), ctx.uy(ty + 10.0))
                     .anchor(0.5, 0.5)
                     .no_baseline()
-                    .size(font_sz(10.0))
-                    .color(Color::from_rgba(235, 246, 255, 250))
+                    .size(ctx.tsz(10.2))
+                    .color(WHITE)
                     .draw_using(&BOLD_FONT);
             } else {
                 self.toast = None;
             }
         }
 
-        // Subtle outer 1px glass rim
-        let rim = Color::from_rgba(255, 255, 255, 24);
-        ui.fill_rect(px_rect(0.0, 0.0, sw, 1.0), rim);
-        ui.fill_rect(px_rect(0.0, sh - 1.0, sw, 1.0), rim);
-        ui.fill_rect(px_rect(0.0, 0.0, 1.0, sh), rim);
-        ui.fill_rect(px_rect(sw - 1.0, 0.0, 1.0, sh), rim);
+        ctx.stroke_box(&mut ui, 0.0, 0.0, sw, sh, 1.0, StudioTheme::BORDER_SUBTLE);
 
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();

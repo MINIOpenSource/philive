@@ -29,6 +29,7 @@ fn main() {
         if !is_studio_asset(&rel) {
             continue;
         }
+        println!("cargo:rerun-if-changed={}", path.display());
         let data = std::fs::read(path).expect("read studio asset");
         raw.extend_from_slice(&(rel.len() as u32).to_le_bytes());
         raw.extend_from_slice(rel.as_bytes());

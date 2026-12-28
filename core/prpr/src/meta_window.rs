@@ -937,20 +937,19 @@ mod plm_render {
             draw_slanted_list_icon(buf, w, h, pad_x as f32, cy, s, accent);
             pad_x as f32 + 44.0 * s
         } else {
-            let bar_w = 6.0 * s;
-            let skew = 9.0 * s;
+            let bar_w = 5.5 * s;
             draw_slanted_bar(
                 buf,
                 w,
                 h,
                 pad_x as f32,
-                cy - 15.5 * s,
-                cy + 15.5 * s,
+                cy - 14.5 * s,
+                cy + 14.5 * s,
                 bar_w,
-                skew,
+                0.0,
                 accent,
             );
-            pad_x as f32 + skew + bar_w + 14.0 * s
+            pad_x as f32 + bar_w + 14.0 * s
         };
         draw_text_line(
             buf,
@@ -970,7 +969,7 @@ mod plm_render {
                 buf,
                 w,
                 h,
-                FontRole::Phigros,
+                FontRole::Code,
                 tag_px,
                 (w - pad_x) as f32,
                 cy,
@@ -2604,6 +2603,9 @@ mod win_impl {
 }
 
 #[cfg(test)]
+pub(crate) static PLM_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2636,6 +2638,7 @@ mod tests {
 
     #[test]
     fn test_plm_dedup_sc_delete_and_clear_plm() {
+        let _guard = PLM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_plm();
         assert!(list_queue_items().is_empty());
 

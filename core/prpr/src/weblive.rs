@@ -750,10 +750,16 @@ async fn handle_client(mut stream: tokio::net::TcpStream) {
                 }
             }
             // Serve static PhiLive assets (fonts, respack, icons, etc.) from embedded pack or assets/
-            let rel = clean_path
+            let raw_rel = clean_path
                 .strip_prefix("/assets/")
                 .or_else(|| clean_path.strip_prefix('/'))
                 .unwrap_or("");
+            let rel = match raw_rel {
+                "font.ttf" => "google_sans_flex_regular.ttf",
+                "bold.ttf" => "google_sans_flex_bold.ttf",
+                "phigros.ttf" => "google_sans_flex_display.ttf",
+                other => other,
+            };
             if !rel.is_empty() {
                 let decoded = percent_decode(rel);
                 #[cfg(target_env = "ohos")]

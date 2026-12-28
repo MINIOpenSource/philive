@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.3.0}"
+VERSION="${1:-0.3.1}"
 WIN_REPO="/mnt/d/.dev/philive"
 WORK_ROOT="/tmp/philive-linux-build"
 
@@ -131,7 +131,7 @@ mkdir -p "$WIN_REPO/release"
 build_linux_arch() {
   local ARCH="$1"
   local TRIPLE="$2"
-  echo "[wsl] Building PLC, PLS, PLR, PLD, PLH for Linux $ARCH ($TRIPLE)..."
+  echo "[wsl] Building PLC, PLS, PLR, PLD, PLH, PLP for Linux $ARCH ($TRIPLE)..."
   (
     if [ "$ARCH" = "x86" ]; then
       export PKG_CONFIG_ALLOW_CROSS=1
@@ -162,17 +162,19 @@ WRAP
       -p philive-server \
       -p philive-renderer \
       -p philive-dashboard \
-      -p philive-hub
+      -p philive-hub \
+      -p philive-player
   )
   cp -f "target/$TRIPLE/release/philive-client"    "$WIN_REPO/release/PLC-${VERSION}-linux-${ARCH}"
   cp -f "target/$TRIPLE/release/philive-server"    "$WIN_REPO/release/PLS-${VERSION}-linux-${ARCH}"
   cp -f "target/$TRIPLE/release/philive-renderer"  "$WIN_REPO/release/PLR-${VERSION}-linux-${ARCH}"
   cp -f "target/$TRIPLE/release/philive-dashboard" "$WIN_REPO/release/PLD-${VERSION}-linux-${ARCH}"
   cp -f "target/$TRIPLE/release/philive-hub"       "$WIN_REPO/release/PLH-${VERSION}-linux-${ARCH}"
+  cp -f "target/$TRIPLE/release/philive-player"    "$WIN_REPO/release/PLP-${VERSION}-linux-${ARCH}"
 }
 
 build_linux_arch "x86_64" "x86_64-unknown-linux-gnu"
 build_linux_arch "x86"    "i686-unknown-linux-gnu"
 build_linux_arch "arm64"  "aarch64-unknown-linux-gnu"
 
-echo "WSL_LINUX_ALL_15_OK"
+echo "WSL_LINUX_ALL_18_OK"

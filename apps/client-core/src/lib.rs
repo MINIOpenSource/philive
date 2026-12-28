@@ -25,12 +25,12 @@ use data::Data;
 use macroquad::prelude::*;
 use prpr::{
     build_conf,
-    core::{init_assets, PGR_FONT},
+    core::{init_assets, load_philive_fonts},
     ext::SafeTexture,
     log,
     scene::show_error,
     time::TimeManager,
-    ui::{cleanup_audio, FontArc, TextPainter},
+    ui::cleanup_audio,
     Main,
 };
 #[cfg(not(feature = "hykb"))]
@@ -157,7 +157,7 @@ mod dir {
     }
 
     pub fn bold_font_path() -> Result<String> {
-        Ok(format!("{}/bold.ttf", root()?))
+        Ok(format!("{}/google_sans_flex_bold.ttf", root()?))
     }
 
     pub fn cache_image_local() -> Result<String> {
@@ -195,7 +195,8 @@ mod dir {
         feature = "ohos-pls",
         feature = "ohos-plr",
         feature = "ohos-pld",
-        feature = "ohos-plh"
+        feature = "ohos-plh",
+        feature = "ohos-plp"
     )
 ))]
 async fn run_ohos_studio_role() -> Result<()> {
@@ -203,7 +204,29 @@ async fn run_ohos_studio_role() -> Result<()> {
     *CACHE_DIR.lock().unwrap() = Some("/data/storage/el2/base/cache".to_owned());
     prpr::core::DPI_VALUE.store(250, std::sync::atomic::Ordering::Relaxed);
 
+    let splash_title = if cfg!(feature = "ohos-plp") {
+        "PhiLive Player"
+    } else if cfg!(feature = "ohos-plh") {
+        "PhiLive Hub"
+    } else if cfg!(feature = "ohos-pld") {
+        "PhiLive Dashboard"
+    } else if cfg!(feature = "ohos-plr") {
+        "PhiLive Renderer"
+    } else {
+        "PhiLive Server"
+    };
+    let mut splash = prpr::studio_ui::StudioSplash::new(
+        splash_title,
+        "",
+        include_bytes!("../icon/big"),
+    );
+    splash.render_frame(None, 0.15, "");
+    next_frame().await;
+
     init_assets();
+    splash.upgrade_icons();
+    splash.render_frame(None, 0.45, "");
+    next_frame().await;
 
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -230,28 +253,25 @@ async fn run_ohos_studio_role() -> Result<()> {
         .set_pause_resume_listener(on_pause_resume);
     once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
 
-    let cjk_reg = load_file("noto_sc_regular.ttf")
-        .await
-        .ok()
-        .and_then(|b| FontArc::try_from_vec(b).ok());
-    let cjk_bold = load_file("noto_sc_bold.ttf")
-        .await
-        .ok()
-        .and_then(|b| FontArc::try_from_vec(b).ok())
-        .or_else(|| cjk_reg.clone());
+    let (mut painter, _) = load_philive_fonts().await?;
+    splash.render_frame(Some(&mut painter), 0.85, "正在初始化工作区...");
+    next_frame().await;
 
-    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
-    let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
-    let pgr_fallback = cjk_bold.clone().unwrap_or_else(|| font.clone());
-    PGR_FONT.with(move |it| *it.borrow_mut() = Some(TextPainter::new(pgr_font, Some(pgr_fallback))));
-
-    if let Ok(bold_bytes) = load_file("bold.ttf").await {
-        if let Ok(bold_font) = FontArc::try_from_vec(bold_bytes) {
-            let bold_fallback = cjk_bold.unwrap_or_else(|| font.clone());
-            prpr::core::BOLD_FONT.with(|it| *it.borrow_mut() = Some(TextPainter::new(bold_font, Some(bold_fallback))));
+    #[cfg(feature = "ohos-plp")]
+    {
+        let initial_scene: Box<dyn prpr::scene::Scene> =
+            Box::new(prpr::rephi_player::RephiPlayerScene::new(None, None, true));
+        let mut main = Main::new(initial_scene, TimeManager::default(), None).await?;
+        loop {
+            let _ = rx.try_recv();
+            main.update()?;
+            prpr::ui::set_global_ui_render_target(None);
+            main.viewport = None;
+            main.render(&mut painter)?;
+            prpr::ext::flush_pending_texture_deletions();
+            next_frame().await;
         }
     }
-    let mut painter = TextPainter::new(font, cjk_reg);
 
     #[cfg(feature = "ohos-pls")]
     {
@@ -397,7 +417,8 @@ async fn the_main() -> Result<()> {
             feature = "ohos-pls",
             feature = "ohos-plr",
             feature = "ohos-pld",
-            feature = "ohos-plh"
+            feature = "ohos-plh",
+            feature = "ohos-plp"
         )
     ))]
     {
@@ -410,7 +431,8 @@ async fn the_main() -> Result<()> {
             feature = "ohos-pls",
             feature = "ohos-plr",
             feature = "ohos-pld",
-            feature = "ohos-plh"
+            feature = "ohos-plh",
+            feature = "ohos-plp"
         ))
     ))]
     {
@@ -499,31 +521,10 @@ async fn the_main() -> Result<()> {
         .set_pause_resume_listener(on_pause_resume);
     once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
 
-    let cjk_reg = load_file("noto_sc_regular.ttf")
-        .await
-        .ok()
-        .and_then(|b| FontArc::try_from_vec(b).ok());
-    let cjk_bold = load_file("noto_sc_bold.ttf")
-        .await
-        .ok()
-        .and_then(|b| FontArc::try_from_vec(b).ok())
-        .or_else(|| cjk_reg.clone());
-
-    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
-    let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
-    let pgr_fallback = cjk_bold.clone().unwrap_or_else(|| font.clone());
-    PGR_FONT.with(move |it| *it.borrow_mut() = Some(TextPainter::new(pgr_font, Some(pgr_fallback))));
-
-    if let Ok(bold_bytes) = load_file("bold.ttf").await {
-        if let Ok(bold_font) = FontArc::try_from_vec(bold_bytes) {
-            let bold_fallback = cjk_bold.unwrap_or_else(|| font.clone());
-            prpr::core::BOLD_FONT.with(|it| *it.borrow_mut() = Some(TextPainter::new(bold_font, Some(bold_fallback))));
-        }
-    }
-    let mut painter = TextPainter::new(font.clone(), cjk_reg);
+    let (mut painter, cjk_fallback) = load_philive_fonts().await?;
 
     prpr::mirror::ensure_started();
-    let initial_scene: Box<dyn prpr::scene::Scene> = Box::new(MainScene::new(font).await?);
+    let initial_scene: Box<dyn prpr::scene::Scene> = Box::new(MainScene::new(cjk_fallback).await?);
 
     let mut main = Main::new(initial_scene, TimeManager::default(), None).await?;
 
