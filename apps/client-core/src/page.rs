@@ -20,7 +20,7 @@ pub use settings::SettingsPage;
 use tokio::sync::Notify;
 
 use crate::{
-    client::{Chart, ChartRef, File},
+    collection::ChartRef,
     data::BriefChartInfo,
     dir, get_data,
     images::Images,
@@ -103,7 +103,6 @@ pub fn load_local() -> Vec<ChartItem> {
             info: it.info.clone(),
             local_path: Some(it.local_path.clone()),
             illu: local_illustration(it.local_path.clone(), tex.clone(), false),
-            chart_type: ChartType::Imported,
         })
         .collect()
 }
@@ -121,34 +120,6 @@ pub struct Illustration {
 
 impl Illustration {
     const TIME: f32 = 0.4;
-
-    pub fn from_file(file: File) -> Self {
-        let notify = Arc::default();
-        Self {
-            texture: (BLACK_TEXTURE.clone(), BLACK_TEXTURE.clone()),
-            notify: Arc::clone(&notify),
-            task: Some(Task::new(async move {
-                notify.notified().await;
-                Ok((file.load_image().await?, None))
-            })),
-            loaded: Arc::default(),
-            load_time: f32::NAN,
-        }
-    }
-
-    pub fn from_file_thumbnail(file: File) -> Self {
-        let notify = Arc::default();
-        Self {
-            texture: (BLACK_TEXTURE.clone(), BLACK_TEXTURE.clone()),
-            notify: Arc::clone(&notify),
-            task: Some(Task::new(async move {
-                notify.notified().await;
-                Ok((file.load_thumbnail().await?, None))
-            })),
-            loaded: Arc::default(),
-            load_time: f32::NAN,
-        }
-    }
 
     pub fn from_done(tex: SafeTexture) -> Self {
         Self {
@@ -208,29 +179,11 @@ pub struct ChartItem {
     pub info: BriefChartInfo,
     pub local_path: Option<String>,
     pub illu: Illustration,
-    pub chart_type: ChartType,
 }
 impl ChartItem {
     pub fn to_bare_ref(&self) -> ChartRef {
         ChartRef::new_bare(self.info.id, self.local_path.as_deref())
     }
-
-    pub fn from_remote(chart: &Chart) -> Self {
-        ChartItem {
-            info: chart.to_info(),
-            illu: Illustration::from_file_thumbnail(chart.illustration.clone()),
-            local_path: None,
-            chart_type: ChartType::Downloaded,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-pub enum ChartType {
-    Downloaded,
-    Imported,
-    Integrated,
 }
 
 // srange name, isn't it?

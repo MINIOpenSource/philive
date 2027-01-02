@@ -1250,20 +1250,20 @@ fn run_full_weak_network_and_disconnect_stability_suite() {
     println!("[Scenario 6] PASS — All @PL formats parsed, enqueued, and auto-dequeued cleanly!");
 
     // ------------------------------------------------------------------------
-    // SCENARIO 7: Decoupled PLS <-> PLR / PLD StudioBus Command & Snapshot Sync
+    // SCENARIO 7: Decoupled PLS <-> PLD StudioBus Command & Snapshot Sync
     // ------------------------------------------------------------------------
-    println!("[Scenario 7] Decoupled PLS <-> PLR StudioBus command & state sync verification...");
+    println!("[Scenario 7] Decoupled PLS <-> PLD StudioBus command & state sync verification...");
     reset_host_test_state(false, None);
     prpr::meta_window::clear_queue();
     let bus_bind = prpr::studio_bus::start_studio_host_bus(0, false).expect("bind ephemeral StudioBus");
     let bus_target = format!("127.0.0.1:{}", bus_bind.port());
-    prpr::studio_bus::start_studio_subscriber(prpr::mirror::StudioNodeRole::Renderer, Some(bus_target));
+    prpr::studio_bus::start_studio_subscriber(prpr::mirror::StudioNodeRole::Dashboard, Some(bus_target));
 
     let sub_connected = wait_until(Duration::from_secs(5), || {
         prpr::studio_bus::connected_pls_endpoint().is_some()
-            && prpr::studio_bus::connected_studio_counts().0 >= 1
+            && prpr::studio_bus::connected_studio_counts().1 >= 1
     });
-    assert!(sub_connected, "Scenario 7: StudioBus subscriber did not connect to PLS");
+    assert!(sub_connected, "Scenario 7: StudioBus Dashboard subscriber did not connect to PLS");
     // Wait briefly for initial empty snapshot handshake to settle before sending command
     thread::sleep(Duration::from_millis(180));
 
@@ -1281,7 +1281,7 @@ fn run_full_weak_network_and_disconnect_stability_suite() {
     assert!(cmd_applied, "Scenario 7: StudioCommand::QueuePush did not reach PLS over StudioBus");
     prpr::meta_window::clear_queue();
     prpr::mirror::set_studio_node_role(prpr::mirror::StudioNodeRole::Monolithic);
-    println!("[Scenario 7] PASS — PLS <-> PLR/PLD StudioBus synchronized commands & telemetry cleanly!");
+    println!("[Scenario 7] PASS — PLS <-> PLD StudioBus synchronized commands & telemetry cleanly!");
 
     // ------------------------------------------------------------------------
     // SCENARIO 8: Server Authentication Infrastructure Enforcement (HMAC-SHA256)
@@ -1362,4 +1362,233 @@ fn run_full_weak_network_and_disconnect_stability_suite() {
 
     prpr::auth::configure_runtime(prpr::auth::AuthConfig::default());
     println!("[Scenario 8] PASS — Server auth rejected unauthenticated peer and accepted valid HMAC-SHA256 proof!");
+
+    // ------------------------------------------------------------------------
+    // SCENARIO 9: Rapid Multi-Disconnect & Mid-Song Reconnect Burst Backfill
+    //             under Severe Packet Loss (2 consecutive blackouts)
+    // ------------------------------------------------------------------------
+    println!("[Scenario 9] Rapid double mid-song disconnect + offline judgement burst backfill under severe packet loss...");
+    let host_cache_9 = sandbox.path().join("host_cache_9");
+    reset_host_test_state(false, Some(host_cache_9));
+    set_normal_disconnect_grace_ms(12_000);
+
+    let (chart_dir_9, chart_info_9) = create_synthetic_chart_dir(
+        sandbox.path(),
+        "chart_s9",
+        "Double Blackout Encore",
+        "AT Lv.16",
+        300,
+        4000,
+    );
+    let proxy_9 = NetChaosProxy::start(host_addr, ChaosProfile::severe_packet_loss(), 0xD0B1E99);
+    let client_9 = HeadlessMirrorClient::spawn(
+        "tab-normal-s9",
+        "DoubleDropTester",
+        false,
+        proxy_9.addr(),
+        sandbox.path().join("client_cache_9"),
+    );
+    assert!(
+        wait_until(Duration::from_secs(6), || client_9.is_connected()),
+        "Scenario 9: client failed to connect"
+    );
+    client_9.notify_chart_launch(chart_dir_9, &chart_info_9, &Config::default());
+    assert!(
+        wait_until(Duration::from_secs(15), || take_pending_host_launch().is_some()),
+        "Scenario 9: chart launch did not complete"
+    );
+
+    let mut expected_keys_9: HashSet<(u32, u32, u8)> = HashSet::new();
+    let mut received_keys_9: HashSet<(u32, u32, u8)> = HashSet::new();
+    for i in 0..300u32 {
+        // Trigger two separate network blackouts at note 80 and note 190
+        if i == 80 || i == 190 {
+            proxy_9.set_blackout(true);
+            thread::sleep(Duration::from_millis(250));
+        }
+        if i == 115 || i == 225 {
+            proxy_9.set_blackout(false);
+        }
+        let t = 0.5 + i as f64 * 0.025;
+        let ev = MirrorJudgeEvent::Judged {
+            time: t,
+            line_id: 0,
+            note_id: i,
+            kind: if i % 10 == 0 { 1 } else { 0 },
+            diff: if i % 10 == 0 { 0.048 } else { -0.006 },
+        };
+        expected_keys_9.insert((0, i, 0));
+        client_9.send_frame(2, t, t, false, &[(0.0, 0.0)], &[ev]);
+        if i % 15 == 0 {
+            for gev in drain_test_host_events() {
+                if let GameSyncEvent::Frame { judgements, .. } = gev {
+                    for j in judgements {
+                        if let MirrorJudgeEvent::Judged { line_id, note_id, .. } = j {
+                            received_keys_9.insert((line_id, note_id, 0));
+                        }
+                    }
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(4));
+    }
+    proxy_9.set_blackout(false);
+
+    let ok_9 = wait_until(Duration::from_secs(18), || {
+        for gev in drain_test_host_events() {
+            if let GameSyncEvent::Frame { judgements, .. } = gev {
+                for j in judgements {
+                    if let MirrorJudgeEvent::Judged { line_id, note_id, .. } = j {
+                        received_keys_9.insert((line_id, note_id, 0));
+                    }
+                }
+            }
+        }
+        received_keys_9.len() >= expected_keys_9.len()
+    });
+    assert!(
+        ok_9,
+        "Scenario 9: expected {} unique judgements across double blackout, received {}",
+        expected_keys_9.len(),
+        received_keys_9.len()
+    );
+    drop(client_9);
+    drop(proxy_9);
+    println!(
+        "[Scenario 9] PASS — Recovered all {}/{} judgements across 2 mid-song blackouts under severe packet loss!",
+        received_keys_9.len(),
+        expected_keys_9.len()
+    );
+
+    // ------------------------------------------------------------------------
+    // SCENARIO 10: 16-Seat Tournament Roster (A-P), Blind/Sightread Pool Toggle,
+    //              and Track clear_active_chart() Stale-Frame Protection
+    // ------------------------------------------------------------------------
+    println!("[Scenario 10] 16-seat roster (A-P), blind chart toggle, and Track stale-frame guard...");
+    let host_cache_10 = sandbox.path().join("host_cache_10");
+    reset_host_test_state(true, Some(host_cache_10));
+
+    // Verify all 16 seats (0..16 => A..P) can be bound in roster without clamping to 6
+    upsert_roster_binding("player-slot-15", "SeatP_Ace".to_string(), 15, 2);
+    assert_eq!(
+        prpr::tournament::lookup_roster("player-slot-15").map(|b| b.preferred_slot),
+        Some(15),
+        "Scenario 10: seat P (slot 15) must persist in tournament roster"
+    );
+
+    // Verify Track clear_active_chart() immediately blocks stale push_frame() writes
+    prpr::track_window::set_chart_notes(
+        "StaleGuardTest".to_string(),
+        Some(999),
+        "IN Lv.15".to_string(),
+        15.0,
+        120.0,
+        vec![prpr::track_window::ChartNoteEntry {
+            time: 1.0,
+            end_time: 1.0,
+            kind: 0,
+        }],
+    );
+    prpr::track_window::clear_active_chart();
+    prpr::track_window::push_frame(
+        42.0,
+        987_654,
+        &[(0.0, 0.0)],
+        &[(42.0, 0, 0.005, false, 0)],
+    );
+    let snap = prpr::track_window::snapshot_for_weblive();
+    assert!(!snap.active, "Scenario 10: Track must remain inactive after clear_active_chart()");
+    assert_eq!(snap.score, 0, "Scenario 10: stale push_frame() must not mutate cleared Track score");
+    assert_eq!(snap.counts, [0; 4], "Scenario 10: stale push_frame() must not mutate cleared Track counts");
+    println!("[Scenario 10] PASS — 16-seat roster & Track stale-frame guard verified!");
+
+    // ------------------------------------------------------------------------
+    // SCENARIO 11: Broadcast Layout Persistence & 4-Arrangement UV/Rect Checks
+    // ------------------------------------------------------------------------
+    println!("[Scenario 11] BroadcastLayout persistence & 4-arrangement UV slice consistency...");
+    prpr::spout_out::set_broadcast_size(2560, 1440);
+    prpr::spout_out::set_broadcast_ratios(0.28, 0.22);
+    for arr in prpr::spout_out::BroadcastArrangement::ALL {
+        prpr::spout_out::set_broadcast_arrangement(arr);
+        let lay = prpr::spout_out::get_broadcast_layout();
+        assert_eq!(lay.arrangement, arr);
+        let ((tu0, tv0, tu1, tv1), (mu0, mv0, mu1, mv1), (gu0, gv0, gu1, gv1)) = lay.uv_slices();
+        assert!((tu0 - 0.0).abs() < 1e-5 && (tu1 - 1.0).abs() < 1e-5);
+        assert!((mv0 - gv0).abs() < 1e-5 && (mv1 - gv1).abs() < 1e-5);
+        assert!((mu1 - mu0 + gu1 - gu0 - 1.0).abs() < 1e-4);
+        assert!((tv1 - tv0 + mv1 - mv0 - 1.0).abs() < 1e-4);
+    }
+    let layout_file = sandbox.path().join("appdata").join("broadcast_layout.json");
+    assert!(
+        layout_file.is_file(),
+        "Scenario 11: expected broadcast_layout.json to be persisted at {:?}",
+        layout_file
+    );
+    let saved_json = std::fs::read_to_string(&layout_file).expect("read broadcast_layout.json");
+    assert!(saved_json.contains("2560") && saved_json.contains("1440"));
+    prpr::spout_out::reset_broadcast_layout();
+    assert!(prpr::spout_out::get_broadcast_layout().is_default());
+    println!("[Scenario 11] PASS — BroadcastLayout persistence & 4-arrangement UV invariants verified!");
+
+    // ------------------------------------------------------------------------
+    // SCENARIO 12: Non-Standard Custom Chart Archive (Nested Subdir + UTF-8 BOM
+    //              info.txt + Blind Toggle) Import into Tournament Map Pool
+    // ------------------------------------------------------------------------
+    println!("[Scenario 12] Non-standard custom chart zip (nested subdir + BOM info.txt) + blind toggle...");
+    let nonstd_zip = sandbox.path().join("nonstd_custom_chart.zip");
+    {
+        let file = std::fs::File::create(&nonstd_zip).expect("create nonstd zip");
+        let mut zw = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        // UTF-8 BOM + info.txt inside a nested single subdirectory
+        zw.start_file("NestedChartFolder/info.txt", opts).unwrap();
+        zw.write_all(
+            "\u{feff}#\nName: Custom Nested Song\nSong: bgm.wav\nPicture: cover.png\nChart: chart.json\nLevel: IN Lv.14.5\nComposer: TestComposer\nCharter: TestCharter\n"
+                .as_bytes(),
+        )
+        .unwrap();
+        zw.start_file("NestedChartFolder/chart.json", opts).unwrap();
+        zw.write_all(
+            br#"{"formatVersion":3,"offset":0.0,"judgeLineList":[{"bpm":120.0,"notesAbove":[{"type":1,"time":32,"positionX":0.0,"holdTime":0.0,"speed":1.0,"floorPosition":1.0}],"notesBelow":[],"speedEvents":[{"startTime":0.0,"endTime":1000000.0,"value":1.0}],"judgeLineMoveEvents":[{"startTime":0.0,"endTime":1000000.0,"start":0.5,"end":0.5,"start2":0.2,"end2":0.2}],"judgeLineRotateEvents":[{"startTime":0.0,"endTime":1000000.0,"start":0.0,"end":0.0}],"judgeLineDisappearEvents":[{"startTime":0.0,"endTime":1000000.0,"start":1.0,"end":1.0}]}]}"#,
+        )
+        .unwrap();
+        // Minimal valid WAV
+        zw.start_file("NestedChartFolder/bgm.wav", opts).unwrap();
+        let wav_header: [u8; 44] = [
+            b'R', b'I', b'F', b'F', 36, 0, 0, 0, b'W', b'A', b'V', b'E', b'f', b'm', b't', b' ',
+            16, 0, 0, 0, 1, 0, 1, 0, 0x44, 0xAC, 0, 0, 0x88, 0x58, 0x01, 0, 2, 0, 16, 0, b'd',
+            b'a', b't', b'a', 0, 0, 0, 0,
+        ];
+        zw.write_all(&wav_header).unwrap();
+        // JPEG bytes stored with `.png` extension to verify magic-byte decoding
+        let mut jpg_bytes = Vec::new();
+        let img = ImageBuffer::from_pixel(32, 32, Rgb([40u8, 120u8, 220u8]));
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg_bytes)
+            .encode(img.as_raw(), 32, 32, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        zw.start_file("NestedChartFolder/cover.png", opts).unwrap();
+        zw.write_all(&jpg_bytes).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let imported = host_tournament_import_pool_zips(vec![nonstd_zip])
+        .expect("Scenario 12: non-standard custom chart zip must import cleanly");
+    assert_eq!(imported, 1, "Scenario 12: expected 1 imported non-standard chart");
+    let pool_12 = list_pool();
+    let item_12 = pool_12
+        .iter()
+        .find(|p| p.title == "Custom Nested Song")
+        .expect("Scenario 12: synthesized title from BOM info.txt must appear in pool");
+    assert!(!item_12.is_blind);
+    assert!(
+        !item_12.cover_thumb_b64.is_empty(),
+        "Scenario 12: mismatched-extension cover.png (JPEG bytes) must decode via magic bytes"
+    );
+    prpr::tournament::toggle_pool_item_blind(&item_12.chart_key);
+    let toggled = list_pool()
+        .into_iter()
+        .find(|p| p.chart_key == item_12.chart_key)
+        .unwrap();
+    assert!(toggled.is_blind, "Scenario 12: blind/sightread toggle must persist on pool item");
+    println!("[Scenario 12] PASS — Non-standard custom chart synthesis, magic-byte cover & blind toggle verified!");
 }

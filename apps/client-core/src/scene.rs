@@ -14,27 +14,24 @@ mod unlock;
 pub use unlock::UnlockScene;
 
 use crate::{data::LocalChart, dir};
-use anyhow::{bail, Context, Result};
-use async_trait::async_trait;
-use once_cell::sync::Lazy;
+use anyhow::{Context, Result};
 use prpr::{
     config::Mods,
-    ext::{semi_white, unzip_into, SafeTexture},
+    ext::{unzip_into, SafeTexture},
     fs::{self, FileSystem},
     info::{ChartFormat, ChartInfo},
     parse::ParseWarnings,
     scene::GameScene,
-    ui::{Dialog, Scroller, Ui},
+    ui::Dialog,
 };
 use std::{
-    any::Any,
     cell::RefCell,
     fs::File,
     io::{BufReader, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     },
 };
 use uuid::Uuid;
@@ -44,58 +41,8 @@ thread_local! {
     pub static TEX_ICON_BACK: RefCell<Option<SafeTexture>> = const { RefCell::new(None) };
 }
 
-pub static ASSET_CHART_INFO: Lazy<Mutex<Option<ChartInfo>>> = Lazy::new(Mutex::default);
-
-#[derive(Clone)]
-#[allow(dead_code)]
-pub struct AssetsChartFileSystem(pub String, pub String);
-
-#[async_trait]
-impl FileSystem for AssetsChartFileSystem {
-    async fn load_file(&mut self, path: &str) -> Result<Vec<u8>> {
-        if path == ":info" {
-            return Ok(serde_yaml::to_string(&ASSET_CHART_INFO.lock().unwrap().clone())?.into_bytes());
-        }
-        #[cfg(closed)]
-        {
-            use crate::load_res;
-            if path == ":music" {
-                return Ok(load_res(&format!("res/song/{}/music", self.0)).await);
-            }
-            if path == ":illu" {
-                return Ok(load_res(&format!("res/song/{}/cover", self.0)).await);
-            }
-            if path == ":chart" {
-                return Ok(load_res(&format!("res/song/{}/{}", self.0, self.1)).await);
-            }
-        }
-        bail!("not found");
-    }
-
-    async fn exists(&mut self, _path: &str) -> Result<bool> {
-        Ok(false)
-    }
-
-    fn list_root(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
-    fn clone_box(&self) -> Box<dyn FileSystem> {
-        Box::new(self.clone())
-    }
-
-    fn as_any(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
 pub fn fs_from_path(path: &str) -> Result<Box<dyn FileSystem + Send + Sync + 'static>> {
-    if let Some(name) = path.strip_prefix(':') {
-        let (name, diff) = name.split_once(':').unwrap();
-        Ok(Box::new(AssetsChartFileSystem(name.to_owned(), diff.to_owned())))
-    } else {
-        fs::fs_from_file(Path::new(&format!("{}/{path}", dir::charts()?)))
-    }
+    fs::fs_from_file(Path::new(&format!("{}/{path}", dir::charts()?)))
 }
 
 pub fn confirm_dialog(title: impl Into<String>, content: impl Into<String>, res: Arc<AtomicBool>) {
@@ -200,14 +147,4 @@ pub async fn import_chart(file: File) -> Result<(LocalChart, ParseWarnings)> {
         }
         Ok(val) => Ok(val),
     }
-}
-
-pub fn render_release_to_refresh(ui: &mut Ui, cx: f32, off: f32) {
-    let p = (-off / Scroller::EXTEND).clamp(0., 1.);
-    ui.text(ttl!("release-to-refresh"))
-        .pos(cx, -0.2 + p * 0.07)
-        .anchor(0.5, 0.)
-        .size(0.8)
-        .color(semi_white(p * 0.8))
-        .draw();
 }

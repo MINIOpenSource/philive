@@ -154,3 +154,12 @@ still-loading = 仍在加载中…
 
 export = 导出
 exporting = 导出中…
+
+replays = 回放
+replays-title = 回放列表
+replays-empty = 暂无该谱面的回放记录
+replays-empty-hint = 游玩此谱面后将自动保存回放
+replay-play = 播放
+replay-export = 导出
+replay-deleted = 已删除回放
+replay-delete-failed = 删除回放失败

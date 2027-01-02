@@ -12,7 +12,7 @@ fn git_stdout(args: &[&str]) -> Option<String> {
 }
 
 fn version_string(v: &str, g: &str) -> String {
-    let live_ver = std::env::var("PHILIVE_VERSION").unwrap_or_else(|_| "0.3.0".to_string());
+    let live_ver = std::env::var("PHILIVE_VERSION").unwrap_or_else(|_| "0.4.0".to_string());
     let live_ver = live_ver.trim();
     format!("PhiLive Client {} (based on Phira v{}) ({})", live_ver, v, g)
 }

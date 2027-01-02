@@ -5,7 +5,6 @@ use prpr::ext::SafeTexture;
 use std::future::Future;
 use std::path::Path;
 
-pub const THUMBNAIL_WIDTH: u32 = 347;
 pub const THUMBNAIL_HEIGHT: u32 = 200;
 
 pub struct Images;

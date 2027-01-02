@@ -1,4 +1,48 @@
-# 更新日志
+# wad更新日志
+
+## 0.4.0
+
+### 界面与布局
+
+- 更新为类 WinUI 主题。
+- 推流主画面支持自定义总分辨率、拖拽调整分区比例、锁定布局及 4 种布局切换。
+- 修复退出游玩后 Track 画面刷新延迟及部分非官方谱面封面/元数据上传异常导致 Track 状态错乱的问题。
+- 若干优化和改进。
+
+### 新组件与平台支持
+
+- 新增 **PLU**（`PhiLive Unified`），通过 `-h/-d/-p/-r/-s/-c` 隔离启动单个组件；macOS 不含 Client，Android / iOS 不构建。
+- 补全自制谱兼容。
+- 修复 iOS 文件选择器 `.zip` 无法点选导入、Windows 中文输入法字序倒置及 Linux / Windows 窗口图标与标题广播问题。
+- 修复客户端着色器切换卡顿、字体渲染偶发卡顿与暂停时触控点残留问题。
+
+### 赛事模式
+
+- 重绘赛事选手标签与选图界面，新增初见谱（盲谱）隐藏曲名/曲绘支持。
+- 客户端断线重连后支持自动补传整首回放缓存，修复重连后 Track 结算无法显示的问题。
+
+### 回放播放器（PLP）
+
+- 导出 MP4 迁至 PLP，支持原始分辨率导出、H.264 / HEVC / AV1、CRF 与高级渲染选项，修复导出黑屏问题。
+- 舞台放大改为子区域 2× SSAA 渲染。
+- 优化暂停与重打时的 `.rephi` 保存逻辑，时间轴标记暂停点并支持快捷跳转。
+
+### 工程与稳定性
+
+- 按模块划分原则拆分原大型单文件（`mirror`、`rephi_player`、`dashboard`、`track_window`、`meta_window`、`rephi`、`bili_open`、`studio_bus` 等）为独立子模块目录，清理编译器警告。
+- 扩充测试。
+
+### 下载（63 个发布产物）
+
+| 组件 | Windows | Linux | macOS | Android | iOS | HarmonyOS |
+| --- | --- | --- | --- | --- | --- | --- |
+| **PLC** | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-windows-x86_64.exe) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-windows-x86.exe) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-windows-arm64.exe) | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-linux-x86_64) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-linux-x86) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-linux-arm64) | - | [arm64-v8a](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-android-arm64-v8a.apk) / [armeabi-v7a](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-android-armeabi-v7a.apk) | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-ios-arm64.ipa) | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLC-0.4.0-ohos-arm64.hap) |
+| **PLS** | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-windows-x86_64.exe) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-windows-x86.exe) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-windows-arm64.exe) | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-linux-x86_64) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-linux-x86) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-linux-arm64) | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-macos-arm64) / [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-macos-x86_64) | - | - | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLS-0.4.0-ohos-arm64.hap) |
+| **PLR** | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-windows-x86_64.exe) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-windows-x86.exe) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-windows-arm64.exe) | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-linux-x86_64) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-linux-x86) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-linux-arm64) | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-macos-arm64) / [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-macos-x86_64) | - | - | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLR-0.4.0-ohos-arm64.hap) |
+| **PLD** | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-windows-x86_64.exe) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-windows-x86.exe) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-windows-arm64.exe) | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-linux-x86_64) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-linux-x86) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-linux-arm64) | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-macos-arm64) / [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-macos-x86_64) | - | - | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLD-0.4.0-ohos-arm64.hap) |
+| **PLH** | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-windows-x86_64.exe) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-windows-x86.exe) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-windows-arm64.exe) | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-linux-x86_64) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-linux-x86) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-linux-arm64) | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-macos-arm64) / [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-macos-x86_64) | - | - | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLH-0.4.0-ohos-arm64.hap) |
+| **PLP** | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-windows-x86_64.exe) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-windows-x86.exe) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-windows-arm64.exe) | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-linux-x86_64) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-linux-x86) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-linux-arm64) | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-macos-arm64) / [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-macos-x86_64) | - | - | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLP-0.4.0-ohos-arm64.hap) |
+| **PLU** | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLU-0.4.0-windows-x86_64.exe) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLU-0.4.0-windows-x86.exe) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLU-0.4.0-windows-arm64.exe) | [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLU-0.4.0-linux-x86_64) / [x86](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLU-0.4.0-linux-x86) / [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLU-0.4.0-linux-arm64) | [arm64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLU-0.4.0-macos-arm64) / [x86_64](https://github.com/MINIOpenSource/philive/releases/download/0.4.0/PLU-0.4.0-macos-x86_64) | - | - | - |
 
 ## 0.3.1
 

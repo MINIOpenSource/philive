@@ -1,0 +1,32 @@
+[package]
+name = "philive-unified"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "PhiLive Unified — all six components (Hub, Dashboard, Player, Renderer, Server, Client) in one strictly isolated binary."
+
+[features]
+default = []
+
+[dependencies]
+anyhow = { workspace = true }
+macroquad = { workspace = true, default-features = false }
+miniquad = { workspace = true }
+once_cell = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "signal", "time"] }
+tracing = { workspace = true }
+zstd = "0.13"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+philive = { workspace = true, features = ["video"] }
+prpr = { workspace = true, features = ["log", "video", "client", "server", "player"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+prpr = { workspace = true, features = ["log", "video", "server", "player"] }
+
+[build-dependencies]
+walkdir = { workspace = true }
+zstd = "0.13"
+
+[lints]
+workspace = true

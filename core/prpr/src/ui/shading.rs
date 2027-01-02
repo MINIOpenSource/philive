@@ -64,6 +64,31 @@ impl Shading for TextureShading {
     }
 }
 
+pub struct TextureVFadeShading {
+    pub texture: Texture2D,
+    pub bg_rect: Rect,
+    pub y_start: f32,
+    pub y_end: f32,
+    pub alpha_start: f32,
+    pub alpha_end: f32,
+}
+
+impl Shading for TextureVFadeShading {
+    fn new_vertex(&self, mat: &Matrix, p: &Point, alpha: f32) -> Vertex {
+        let t = mat.transform_point(p);
+        let ux = (p.x - self.bg_rect.x) / self.bg_rect.w.max(1e-6);
+        let uy = (p.y - self.bg_rect.y) / self.bg_rect.h.max(1e-6);
+        let span = (self.y_end - self.y_start).max(1e-6);
+        let frac = ((p.y - self.y_start) / span).clamp(0.0, 1.0);
+        let a = (self.alpha_start + (self.alpha_end - self.alpha_start) * frac) * alpha;
+        Vertex::new(t.x, t.y, 0., ux, uy, Color::new(1.0, 1.0, 1.0, a))
+    }
+
+    fn texture(&self) -> Option<Texture2D> {
+        Some(self.texture)
+    }
+}
+
 pub struct RadialShading {
     origin: Point,
     radius: f32,

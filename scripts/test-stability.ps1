@@ -61,6 +61,8 @@ try {
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         $PlcExe = Get-ChildItem -Path $ReleaseDir -Filter "PLC-*.exe" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        $PluExe = Get-ChildItem -Path $ReleaseDir -Filter "PLU-*.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
         foreach ($Bin in @($PlsExe, $PlrExe, $PldExe, $PlhExe, $PlcExe)) {
             if ($null -eq $Bin) { continue }
@@ -73,6 +75,19 @@ try {
             Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
             $Proc.WaitForExit(3000) | Out-Null
             Write-Host "    PASS: $($Bin.Name) stayed healthy with 0 startup crashes" -ForegroundColor Green
+        }
+        if ($null -ne $PluExe) {
+            foreach ($ModeFlag in @("-s", "-r", "-d", "-h", "-p", "-c")) {
+                Write-Host "    Verifying PLU isolation mode: $($PluExe.Name) $ModeFlag" -ForegroundColor Gray
+                $Proc = Start-Process -FilePath $PluExe.FullName -ArgumentList $ModeFlag -WorkingDirectory $SandboxDir -PassThru
+                Start-Sleep -Milliseconds 2000
+                if ($Proc.HasExited) {
+                    throw "$($PluExe.Name) $ModeFlag exited prematurely with code $($Proc.ExitCode)"
+                }
+                Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
+                $Proc.WaitForExit(3000) | Out-Null
+                Write-Host "    PASS: $($PluExe.Name) $ModeFlag healthy" -ForegroundColor Green
+            }
         }
     }
 

@@ -812,7 +812,21 @@ unsafe extern "system" fn win32_wndproc(
                 }
             }
         }
+        0x024C /* WM_POINTERCAPTURECHANGED */ => {
+            let pointer_id = LOWORD(wparam as u32) as u32;
+            let time = (0.0f64) * get_qpc_frequency_inverse();
+            event_handler.touch_event(
+                context.with_display(display),
+                TouchPhase::Cancelled,
+                pointer_id as _,
+                0.0,
+                0.0,
+                time as _,
+            );
+        }
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+            const FLAG_INCONTACT: u32 = 0x0000_0004;
+            const FLAG_CANCELED: u32 = 0x0000_8000;
             let pointer_id = LOWORD(wparam as u32) as u32;
             let mut entries_count = 0u32;
             let mut pointers_count = 0u32;
@@ -841,17 +855,29 @@ unsafe extern "system" fn win32_wndproc(
             for pointer_info in pointer_infos.iter().rev() {
                 match pointer_info.pointerType {
                     PT_TOUCH => {
+                        let flags = pointer_info.pointerFlags;
+                        let phase = if (flags & FLAG_CANCELED) != 0 {
+                            TouchPhase::Cancelled
+                        } else {
+                            match flags & 0xffff0000 {
+                                POINTER_FLAG_UPDATE => {
+                                    // Skip non-contact hover updates (e.g. Precision Touchpad / hover)
+                                    // so they never register as a stuck active touch press.
+                                    if (flags & FLAG_INCONTACT) == 0 {
+                                        continue;
+                                    }
+                                    TouchPhase::Moved
+                                }
+                                POINTER_FLAG_UP => TouchPhase::Ended,
+                                POINTER_FLAG_DOWN => TouchPhase::Started,
+                                _ => TouchPhase::Cancelled,
+                            }
+                        };
                         let (x, y) = screen_to_client(
                             hwnd,
                             pointer_info.ptPixelLocationRaw.x,
                             pointer_info.ptPixelLocationRaw.y,
                         );
-                        let phase = match pointer_info.pointerFlags & 0xffff0000 {
-                            POINTER_FLAG_UPDATE => TouchPhase::Moved,
-                            POINTER_FLAG_UP => TouchPhase::Ended,
-                            POINTER_FLAG_DOWN => TouchPhase::Started,
-                            x => panic!("Unsupported touch phase: 0x{:x}", x),
-                        };
                         let time =
                             (pointer_info.PerformanceCount as f64) * get_qpc_frequency_inverse();
 
@@ -1086,6 +1112,18 @@ unsafe fn create_win_icon_from_image(width: u32, height: u32, colors: &[u8]) -> 
 }
 
 unsafe fn set_icon(wnd: HWND, icon: &Icon) {
+    #[cfg(target_pointer_width = "64")]
+    extern "system" {
+        fn SetClassLongPtrW(hwnd: HWND, nindex: i32, dwnewlong: isize) -> isize;
+    }
+    #[cfg(target_pointer_width = "32")]
+    extern "system" {
+        fn SetClassLongW(hwnd: HWND, nindex: i32, dwnewlong: i32) -> i32;
+    }
+    const GCLP_HICON: i32 = -14;
+    const GCLP_HICONSM: i32 = -34;
+    const ICON_SMALL2: usize = 2;
+
     let big_icon_w = GetSystemMetrics(SM_CXICON);
     let big_icon_h = GetSystemMetrics(SM_CYICON);
     let small_icon_w = GetSystemMetrics(SM_CXSMICON);
@@ -1106,15 +1144,25 @@ unsafe fn set_icon(wnd: HWND, icon: &Icon) {
     let big_icon = create_win_icon_from_image(big_icon.1, big_icon.2, big_icon.0);
     let small_icon = create_win_icon_from_image(small_icon.1, small_icon.2, small_icon.0);
     if let Some(icon) = big_icon {
+        #[cfg(target_pointer_width = "64")]
+        let _ = SetClassLongPtrW(wnd, GCLP_HICON, icon as isize);
+        #[cfg(target_pointer_width = "32")]
+        let _ = SetClassLongW(wnd, GCLP_HICON, icon as i32);
         SendMessageW(wnd, WM_SETICON, ICON_BIG as _, icon as LPARAM);
     }
     if let Some(icon) = small_icon {
+        #[cfg(target_pointer_width = "64")]
+        let _ = SetClassLongPtrW(wnd, GCLP_HICONSM, icon as isize);
+        #[cfg(target_pointer_width = "32")]
+        let _ = SetClassLongW(wnd, GCLP_HICONSM, icon as i32);
         SendMessageW(wnd, WM_SETICON, ICON_SMALL as _, icon as LPARAM);
+        SendMessageW(wnd, WM_SETICON, ICON_SMALL2 as _, icon as LPARAM);
     }
 }
 
 unsafe fn create_window(
     window_title: &str,
+    icon: Option<&Icon>,
     fullscreen: bool,
     resizable: bool,
     width: i32,
@@ -1193,10 +1241,23 @@ unsafe fn create_window(
     if CUSTOM_TITLEBAR_ENABLED.load(Ordering::Relaxed) && !fullscreen {
         apply_dwm_custom_frame(hwnd);
     }
+    // Set window & class icons BEFORE ShowWindow so Windows Taskbar / Alt+Tab / Shell never cache IDI_WINLOGO
+    if let Some(ic) = icon {
+        set_icon(hwnd, ic);
+    }
+    extern "system" {
+        fn SetWindowTextW(hwnd: HWND, lpstring: *const u16) -> i32;
+    }
+    let _ = SetWindowTextW(hwnd, window_name.as_ptr());
     EnableMouseInPointer(1);
     assert!(hwnd.is_null() == false);
     if !headless {
         ShowWindow(hwnd, SW_SHOW);
+        // Re-notify shell of title & icon after map under custom DWM frame
+        let _ = SetWindowTextW(hwnd, window_name.as_ptr());
+        if let Some(ic) = icon {
+            set_icon(hwnd, ic);
+        }
     }
     let dc = GetDC(hwnd);
     assert!(dc.is_null() == false);
@@ -1337,15 +1398,13 @@ where
         };
         let (wnd, dc) = create_window(
             &conf.window_title,
+            conf.icon.as_ref(),
             conf.fullscreen,
             conf.window_resizable,
             init_w,
             init_h,
             conf.headless,
         );
-        if let Some(icon) = &conf.icon {
-            set_icon(wnd, icon);
-        }
 
         let libopengl32 = LibOpengl32::try_load().expect("Failed to load opengl32.dll.");
 

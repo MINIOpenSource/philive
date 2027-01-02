@@ -18,6 +18,7 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -82,6 +83,9 @@ type relayServer struct {
 
 	rateMu sync.Mutex
 	hits   map[string][]time.Time
+
+	powMu   sync.Mutex
+	usedPow map[string]time.Time
 
 	sessMu   sync.Mutex
 	sessions map[string]*sessionEntry
@@ -153,7 +157,34 @@ func (s *relayServer) verifyPow(code, header string) bool {
 	}
 	msg := "philive:" + code + ":" + tsStr + ":" + nonceStr
 	sum := sha256.Sum256([]byte(msg))
-	return leadingZeroBits(sum) >= s.powBits
+	if leadingZeroBits(sum) < s.powBits {
+		return false
+	}
+
+	// Reject replayed PoW solutions within the 180s acceptance window.
+	now := time.Now()
+	s.powMu.Lock()
+	defer s.powMu.Unlock()
+	if s.usedPow == nil {
+		s.usedPow = make(map[string]time.Time)
+	}
+	if len(s.usedPow) > 4096 {
+		cutoff := now.Add(-180 * time.Second)
+		for k, seen := range s.usedPow {
+			if seen.Before(cutoff) {
+				delete(s.usedPow, k)
+			}
+		}
+	}
+	powKey := hex.EncodeToString(sum[:16])
+	if seen, exists := s.usedPow[powKey]; exists && now.Sub(seen) < 180*time.Second {
+		return false
+	}
+	if len(s.usedPow) >= maxRateBuckets {
+		return false
+	}
+	s.usedPow[powKey] = now
+	return true
 }
 
 func newNonce() string {
@@ -316,9 +347,14 @@ func (s *relayServer) readPlainTextBody(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusMethodNotAllowed, []byte(`{"code":-405,"message":"method not allowed"}`))
 		return "", false
 	}
-	if s.relayToken != "" && strings.TrimSpace(r.Header.Get("X-PhiLive-Relay-Token")) != s.relayToken {
-		writeJSON(w, http.StatusUnauthorized, []byte(`{"code":-401,"message":"invalid relay token"}`))
-		return "", false
+	if s.relayToken != "" {
+		provided := strings.TrimSpace(r.Header.Get("X-PhiLive-Relay-Token"))
+		pHash := sha256.Sum256([]byte(provided))
+		eHash := sha256.Sum256([]byte(s.relayToken))
+		if subtle.ConstantTimeCompare(pHash[:], eHash[:]) != 1 {
+			writeJSON(w, http.StatusUnauthorized, []byte(`{"code":-401,"message":"invalid relay token"}`))
+			return "", false
+		}
 	}
 	if !s.allowIP(bucket, s.clientIP(r), limitPerMin) {
 		writeJSON(w, http.StatusTooManyRequests, []byte(`{"code":-429,"message":"rate limit exceeded"}`))

@@ -13,11 +13,11 @@ members = [
     "apps/pld",
     "apps/plh",
     "apps/plp",
+    "apps/unified",
 ]
 resolver = "2"
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(closed)'] }
 
 [workspace.package]
 version = "0.8.3"
@@ -33,9 +33,7 @@ bitflags = "2.11.0"
 chrono = { version = "0.4.44", default-features = false, features = ["std"] }
 fluent = "0.17.0"
 fluent-syntax = "0.12.0"
-futures-util = "0.3.32"
 hex = "0.4.3"
-http = "1"
 image = { version = "0.25.10", default-features = false }
 inputbox = "0.1.5"
 lru = "0.16.3"
@@ -75,7 +73,9 @@ walkdir = "2.5.0"
 zip = { version = "8.3.0", default-features = false }
 
 [profile.release]
-opt-level = 2
+# Local workflows default to O0 for fast iteration; GitHub Actions overrides via
+# CARGO_PROFILE_RELEASE_OPT_LEVEL=3 / LTO=fat / CODEGEN_UNITS=1 for max optimization.
+opt-level = 0
 strip = true
 
 [profile.dev.package."*"]

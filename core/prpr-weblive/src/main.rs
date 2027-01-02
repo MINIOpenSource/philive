@@ -3,14 +3,14 @@ use async_trait::async_trait;
 use macroquad::prelude::*;
 use prpr::{
     config::Config,
-    core::{init_assets, BOLD_FONT, PGR_FONT},
+    core::init_assets,
     ext::{poll_future, LocalTask},
     fs::FileSystem,
     info::ChartInfo,
     mirror::GameSyncEvent,
     scene::{GameMode, LoadingScene, NextScene, Scene},
     time::TimeManager,
-    ui::{FontArc, TextPainter, Ui},
+    ui::Ui,
     Main,
 };
 use serde::Deserialize;

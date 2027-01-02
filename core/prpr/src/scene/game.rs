@@ -46,12 +46,6 @@ use tracing::{debug, warn};
 
 const PAUSE_CLICK_INTERVAL: f32 = 0.7;
 
-#[rustfmt::skip]
-#[cfg(closed)]
-mod inner;
-#[cfg(closed)]
-use inner::*;
-
 const WAIT_TIME: f64 = 0.5;
 const AFTER_TIME: f64 = 0.7;
 
@@ -181,8 +175,13 @@ pub struct GameScene {
 
 impl Drop for GameScene {
     fn drop(&mut self) {
-        crate::mirror::set_in_game_scene(false);
-        crate::mirror::send_chart_end();
+        if self.mode != GameMode::View {
+            crate::mirror::set_in_game_scene(false);
+            crate::mirror::send_chart_end();
+            if self.mode != GameMode::TweakOffset {
+                crate::rephi::flush_client_recording(true);
+            }
+        }
     }
 }
 
@@ -225,9 +224,10 @@ impl GameScene {
 
     pub fn infer_chart_format(info: &ChartInfo, bytes: &[u8]) -> ChartFormat {
         info.format.clone().unwrap_or_else(|| {
-            if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                if text.starts_with('{') {
-                    if text.contains("\"META\"") {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+                if trimmed.starts_with('{') {
+                    if trimmed.contains("\"META\"") {
                         ChartFormat::Rpe
                     } else {
                         ChartFormat::Pgr
@@ -244,16 +244,19 @@ impl GameScene {
     pub async fn load_chart(fs: &mut dyn FileSystem, info: &ChartInfo) -> Result<(Chart, Vec<u8>, ChartFormat)> {
         let extra = fs.load_file("extra.json").await.ok().map(String::from_utf8).transpose()?;
         let extra = if let Some(extra) = extra {
-            parse_extra(&extra, fs).await.context("Failed to parse extra")?
+            let clean_extra = extra.trim_start_matches('\u{feff}');
+            parse_extra(clean_extra, fs).await.context("Failed to parse extra")?
         } else {
             ChartExtra::default()
         };
         let bytes = Self::load_chart_bytes(fs, info).await.context("Failed to load chart")?;
         let format = Self::infer_chart_format(info, &bytes);
+        let text_lossy = String::from_utf8_lossy(&bytes);
+        let clean_text = text_lossy.trim_start_matches('\u{feff}');
         let mut chart = match format {
-            ChartFormat::Rpe => parse_rpe(&String::from_utf8_lossy(&bytes), fs, extra, info.use_rpe_170_speed.unwrap_or_default()).await,
-            ChartFormat::Pgr => parse_phigros(&String::from_utf8_lossy(&bytes), extra),
-            ChartFormat::Pec => parse_pec(&String::from_utf8_lossy(&bytes), extra),
+            ChartFormat::Rpe => parse_rpe(clean_text, fs, extra, info.use_rpe_170_speed.unwrap_or_default()).await,
+            ChartFormat::Pgr => parse_phigros(clean_text, extra),
+            ChartFormat::Pec => parse_pec(clean_text, extra),
             ChartFormat::Pbc => {
                 let mut r = BinaryReader::new(Cursor::new(&bytes));
                 r.read()
@@ -473,7 +476,9 @@ impl GameScene {
             let hud = crate::rephi::offline_hud_flags();
             let show_score = hud.map(|h| h.show_score).unwrap_or(true);
             let show_acc = hud.map(|h| h.show_acc).unwrap_or(res.config.show_acc);
-            let show_pause = !tournament_locked && hud.map(|h| h.show_pause).unwrap_or(true);
+            let show_pause = !tournament_locked
+                && !(self.mode == GameMode::View && crate::mirror::host_tournament_mode())
+                && hud.map(|h| h.show_pause).unwrap_or(true);
             let show_combo = hud.map(|h| h.show_combo).unwrap_or(true);
             let show_name = !hide_bottom_meta && hud.map(|h| h.show_name).unwrap_or(true);
             let show_level = !hide_bottom_meta && hud.map(|h| h.show_level).unwrap_or(true);
@@ -486,7 +491,7 @@ impl GameScene {
             if show_score || show_acc {
                 let score = format!("{:07}", self.judge.score());
                 let scale_point = legacy_aui.then(|| {
-                    let ct = ui.text(&score).size(0.8).measure_using(&PGR_FONT).center();
+                    let ct = ui.text(&score).size(0.8).tnum().measure_using(&PGR_FONT).center();
                     (score_right - ct.x, score_top + ct.y)
                 });
                 self.chart
@@ -496,6 +501,7 @@ impl GameScene {
                                 .pos(score_right, score_top)
                                 .anchor(1., 0.)
                                 .size(0.8)
+                                .tnum()
                                 .color(c)
                                 .draw_using(&PGR_FONT);
                         }
@@ -534,6 +540,7 @@ impl GameScene {
                             ui.text(self.judge.combo().to_string())
                                 .pos(0., combo_top)
                                 .anchor(0.5, 0.)
+                                .tnum()
                                 .color(c)
                                 .draw_using(&PGR_FONT)
                                 .bottom()
@@ -550,21 +557,23 @@ impl GameScene {
                         });
                 } else {
                     let combo = self.judge.combo().to_string();
-                    let ct = ui.text(&combo).size(1.0).measure().center();
+                    let ct = ui.text(&combo).size(1.0).tnum().measure_using(&PGR_FONT).center();
                     let combo_y = top + eps * 2. - (1. - p) * 0.4 + ct.y;
                     let btm = self.chart.with_element(ui, res, UIElement::ComboNumber, None, (0., combo_y), |ui, c| {
                         ui.text(&combo)
                             .pos(0., combo_y)
                             .anchor(0.5, 0.5)
                             .size(1.0)
+                            .tnum()
                             .color(c)
                             .draw_using(&PGR_FONT)
                             .bottom()
                     });
-                    let ct = ui.text("COMBO").size(0.4).measure().center();
+                    let combo_label = if res.config.autoplay() { "AUTOPLAY" } else { "COMBO" };
+                    let ct = ui.text(combo_label).size(0.4).measure().center();
                     let combo_top = btm + 0.01 + ct.y;
                     self.chart.with_element(ui, res, UIElement::Combo, None, (0., combo_top), |ui, c| {
-                        ui.text(if res.config.autoplay() { "AUTOPLAY" } else { "COMBO" })
+                        ui.text(combo_label)
                             .pos(0., combo_top)
                             .anchor(0.5, 0.5)
                             .size(0.4)
@@ -619,6 +628,29 @@ impl GameScene {
 
     fn overlay_ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
         if self.mode == GameMode::View {
+            for pos in &self.touch_points {
+                ui.fill_circle(pos.0, pos.1, 0.04, Color { a: 0.4, ..BLUE });
+            }
+            if tm.paused()
+                && matches!(self.state, State::Playing)
+                && crate::mirror::receiver_enabled()
+                && !crate::rephi::is_offline_rendering()
+            {
+                let c = semi_white(self.res.alpha);
+                let h = 1. / self.res.aspect_ratio;
+                draw_rectangle(-1., -h, 2., h * 2., Color::new(0., 0., 0., 0.6));
+                let s = 0.06;
+                draw_texture_ex(
+                    *self.res.icon_resume,
+                    -s,
+                    -s,
+                    c,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(s * 2., s * 2.)),
+                        ..Default::default()
+                    },
+                );
+            }
             return Ok(());
         }
         let c = semi_white(self.res.alpha);
@@ -627,39 +659,28 @@ impl GameScene {
             let h = 1. / res.aspect_ratio;
             if self.tournament_waiting_start || crate::mirror::tablet_tournament_mode() {
                 draw_rectangle(-1., -h, 2., h * 2., Color::new(0.02, 0.04, 0.08, 0.72));
-                // Clean PhiLive "等待比赛开始" overlay card (no pause/retry/exit controls)
+                // Clean WinUI 3 Dark "等待比赛开始" / "比赛已暂停" rounded card
                 let countdown_ms = crate::mirror::sync_start_remaining_ms();
                 let card_w = 1.22f32;
                 let card_h = if countdown_ms.is_some() { 0.42f32 } else { 0.34f32 };
                 let cr = Rect::new(-card_w * 0.5, -card_h * 0.5, card_w, card_h);
-                ui.fill_rect(cr, Color::from_rgba(10, 15, 26, 224));
-                let rim = Color::from_rgba(104, 214, 255, 118);
-                ui.fill_rect(Rect::new(cr.x, cr.y, cr.w, 0.005), rim);
-                ui.fill_rect(Rect::new(cr.x, cr.bottom() - 0.004, cr.w, 0.004), Color::from_rgba(255, 255, 255, 36));
-                ui.fill_rect(Rect::new(cr.x, cr.y, 0.004, cr.h), Color::from_rgba(255, 255, 255, 28));
-                ui.fill_rect(Rect::new(cr.right() - 0.004, cr.y, 0.004, cr.h), Color::from_rgba(255, 255, 255, 28));
+                let cpath = cr.rounded(0.020);
+                ui.fill_path(&cpath, Color::new(0.12, 0.13, 0.15, 0.94));
+                ui.stroke_path(&cpath, 0.0028, Color::new(1.0, 1.0, 1.0, 0.12));
 
-                // Title: "/ 等待比赛开始" or "/ 比赛已暂停"
+                // Title: "等待比赛开始" or "比赛已暂停"
                 let title_str = if !self.tournament_waiting_start && crate::mirror::tablet_tournament_paused() {
                     "比赛已暂停"
                 } else {
                     "等待比赛开始"
                 };
                 let title_y = cr.y + 0.125;
-                let tr = ui
-                    .text(title_str)
-                    .pos(0.02, title_y)
+                ui.text(title_str)
+                    .pos(0.0, title_y)
                     .anchor(0.5, 0.5)
                     .no_baseline()
                     .size(0.92)
                     .color(WHITE)
-                    .draw_using(&crate::core::BOLD_FONT);
-                ui.text("/")
-                    .pos(tr.x - 0.024, title_y)
-                    .anchor(1.0, 0.5)
-                    .no_baseline()
-                    .size(0.92)
-                    .color(Color::from_rgba(78, 214, 255, 255))
                     .draw_using(&crate::core::BOLD_FONT);
 
                 // Chart name + level
@@ -757,6 +778,7 @@ impl GameScene {
                     Some(0) => {
                         reset!(self, res, tm);
                         crate::mirror::send_reset();
+                        crate::rephi::reset_client_recording();
                         if self.mode == GameMode::Exercise {
                             self.judge.advance_to(&mut self.chart, self.exercise_range.start);
                         }
@@ -1237,10 +1259,15 @@ impl GameScene {
         }
 
         let msaa = res.config.sample_count > 1;
-        let has_active_effect = !res.no_effect
-            && (self.chart.extra.effects.iter().any(|e| e.is_active())
-                || self.effects.iter().any(|e| e.is_active()));
-        let use_target = res.chart_target.is_some() && (msaa || has_active_effect);
+        // Keep `use_target` stable for the entire song whenever the chart contains ANY shader
+        // effects (`chart.extra.effects` or `self.effects`), instead of toggling `use_target`
+        // dynamically on `is_active()`. On mobile/tablet tiled GPUs (e.g. Mali/Adreno/Maleoon)
+        // with `sample_count == 1`, switching between offscreen FBO rendering and direct default
+        // framebuffer rendering mid-song forces a pipeline/render-pass topology flush and causes
+        // noticeable frame-time stutters at every shader start/end boundary.
+        let has_any_effect = !res.no_effect
+            && (!self.chart.extra.effects.is_empty() || !self.effects.is_empty());
+        let use_target = res.chart_target.is_some() && (msaa || has_any_effect);
 
         let sub_scissor = if is_sub_viewport && !use_target {
             let top_y = (full_h - (sub_vp.1 + sub_vp.3)).max(0);
@@ -1554,10 +1581,13 @@ impl Scene for GameScene {
         self.judge
             .set_challenge_mode(self.res.config.judge_mode == crate::config::JudgeMode::Challenge);
         let _ = self.gl;
-        crate::mirror::set_in_game_scene(true);
-        if crate::mirror::sender_enabled() {
-            crate::mirror::notify_tablet_chart_ready();
-        } else if crate::mirror::receiver_enabled() && !crate::rephi::is_offline_rendering() {
+        if self.mode != GameMode::View {
+            crate::mirror::set_in_game_scene(true);
+            if crate::mirror::sender_enabled() {
+                crate::mirror::notify_tablet_chart_ready();
+            }
+        }
+        if crate::mirror::receiver_enabled() && !crate::rephi::is_offline_rendering() && !crate::mirror::sender_enabled() {
             let mut chart_notes = Vec::new();
             let mut note_meta: Vec<Vec<(f64, u8)>> = Vec::with_capacity(self.chart.lines.len());
             for line in &self.chart.lines {
@@ -1818,22 +1848,7 @@ impl Scene for GameScene {
             State::Ending => {
                 let t = time - self.res.track_length - WAIT_TIME;
                 if t >= AFTER_TIME + 0.3 {
-                    let mut record_data = None;
-                    // TODO strengthen the protection
-                    #[cfg(closed)]
-                    if let Some(upload_fn) = &self.upload_fn {
-                        if !self.res.config.offline_mode
-                            && !self.res.config.mods.intersects(Mods::UNRATED)
-                            && !self.res.config.use_keyboard
-                            && self.res.config.speed >= 1.0 - 1e-3
-                        {
-                            if let Some(player) = &self.player {
-                                if let Some(chart) = &self.res.info.id {
-                                    record_data = Some(encode_record(self, player.id, *chart));
-                                }
-                            }
-                        }
-                    }
+                    let record_data = None;
                     let result = self.judge.result();
                     let record = if self.res.config.mods.intersects(Mods::UNRATED) || self.res.config.speed < 1.0 - 1e-3 {
                         None
@@ -1846,6 +1861,9 @@ impl Scene for GameScene {
                     };
                     self.next_scene = match self.mode {
                         GameMode::Normal | GameMode::NoRetry | GameMode::View => {
+                            if self.mode != GameMode::View && crate::mirror::sender_enabled() {
+                                crate::rephi::flush_client_recording(false);
+                            }
                             let historic_best = self.player.as_ref().map_or(0, |it| it.historic_best);
                             if let Some(new_rec) = &record {
                                 if let Some(f) = &self.save_fn {
@@ -1918,7 +1936,7 @@ impl Scene for GameScene {
         if let Some(update) = &mut self.update_fn {
             update(self.res.time, &mut self.res, &mut self.judge);
         }
-        if crate::mirror::sender_enabled() {
+        if crate::mirror::sender_enabled() && self.mode != GameMode::View {
             let state_phase = match self.state {
                 State::Starting => 0,
                 State::BeforeMusic => 1,
@@ -1927,19 +1945,33 @@ impl Scene for GameScene {
             };
             let vp = crate::ext::get_viewport();
             let flip_x = self.res.config.flip_x();
-            let active_touches: Vec<(f32, f32)> = touches()
-                .into_iter()
-                .filter(|t| !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled))
-                .map(|t| {
-                    let mut x = (t.position.x - vp.0 as f32) / vp.2 as f32 * 2. - 1.;
-                    let y = ((t.position.y - (screen_height() - (vp.1 + vp.3) as f32)) / vp.3 as f32 * 2. - 1.)
-                        / (vp.2 as f32 / vp.3 as f32);
-                    if flip_x {
-                        x *= -1.;
-                    }
-                    (x, y)
-                })
-                .collect();
+            let mut active_touches: Vec<(f32, f32)> = if tm.paused() {
+                Vec::new()
+            } else {
+                touches()
+                    .into_iter()
+                    .filter(|t| !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled))
+                    .map(|t| {
+                        let mut x = (t.position.x - vp.0 as f32) / vp.2 as f32 * 2. - 1.;
+                        let y = ((t.position.y - (screen_height() - (vp.1 + vp.3) as f32)) / vp.3 as f32 * 2. - 1.)
+                            / (vp.2 as f32 / vp.3 as f32);
+                        if flip_x {
+                            x *= -1.;
+                        }
+                        (x, y)
+                    })
+                    .collect()
+            };
+            if !tm.paused() && active_touches.is_empty() && is_mouse_button_down(MouseButton::Left) {
+                let (mx, my) = mouse_position();
+                let mut x = (mx - vp.0 as f32) / vp.2 as f32 * 2. - 1.;
+                let y = ((my - (screen_height() - (vp.1 + vp.3) as f32)) / vp.3 as f32 * 2. - 1.)
+                    / (vp.2 as f32 / vp.3 as f32);
+                if flip_x {
+                    x *= -1.;
+                }
+                active_touches.push((x, y));
+            }
             let mut mirror_judgements = Vec::new();
             {
                 let mut j_guard = self.judge.judgements.borrow_mut();
@@ -1996,6 +2028,18 @@ impl Scene for GameScene {
                 &active_touches,
                 &mirror_judgements,
             );
+            if self.mode != GameMode::TweakOffset {
+                crate::rephi::record_client_frame(
+                    state_phase,
+                    tm.now(),
+                    self.res.time,
+                    tm.paused(),
+                    &active_touches,
+                    &mirror_judgements,
+                    vp.2.max(1) as u32,
+                    vp.3.max(1) as u32,
+                );
+            }
         }
         if crate::mirror::receiver_enabled() {
             if crate::mirror::has_pending_launch() {
@@ -2083,6 +2127,7 @@ impl Scene for GameScene {
                         crate::weblive::set_cover(None);
                         crate::smtc::stop();
                         self.should_exit = true;
+                        break;
                     }
                     crate::mirror::GameSyncEvent::Frame {
                         state_phase,
@@ -2212,7 +2257,7 @@ impl Scene for GameScene {
                             crate::track_window::push_frame(effective_res_time, self.judge.score(), &touches, &track_j);
                             pushed_plt_this_frame = true;
                         }
-                        if show_touches {
+                        if show_touches && !paused && !tm.paused() {
                             self.touch_points = touches;
                         } else {
                             self.touch_points.clear();
@@ -2349,7 +2394,7 @@ impl Scene for GameScene {
                 // On camera switch (slot change), instantaneously rebuild Judge, Chart note states, and PLT in 1 frame!
                 let active_slot = crate::mirror::get_active_hub_slot();
                 let show_touches = std::env::var("PHILIVE_MIRROR_HIDE_TOUCHES").ok().as_deref() != Some("1");
-                if show_touches {
+                if show_touches && !crate::mirror::host_tournament_is_paused() && !tm.paused() {
                     self.touch_points = crate::mirror::get_slot_touches_at(active_slot, unified_t);
                 } else {
                     self.touch_points.clear();
@@ -2697,34 +2742,59 @@ impl Scene for GameScene {
                 false,
                 false,
             )?;
-            // Draw compact player seat/name badge at top-left (replaces disabled pause icon in tournament broadcast)
+            // Clean WinUI 3 Dark / Phigros HUD player tag at top-left
             self.gl.quad_gl.viewport(None);
             set_camera(&ui.camera());
             let (seat, pname, team, _) = slot_meta(active_slot);
             let acc_col = team_accent(team, 0);
-            let label = format!("{seat}  ·  {pname}");
-            let tw = ui
-                .text(&label)
-                .size(0.40)
+            let seat_str = seat.to_string();
+            let seat_w = ui
+                .text(&seat_str)
+                .size(0.34)
                 .measure_using(&crate::core::BOLD_FONT)
                 .w;
-            let pw = (tw + 0.085).clamp(0.22, 0.72);
-            let ph = 0.072;
-            let px = -0.968;
-            let py = -full_top + 0.036;
-            ui.fill_rect(Rect::new(px, py, pw, ph), Color::from_rgba(8, 13, 22, 204));
-            ui.fill_rect(Rect::new(px, py, 0.008, ph), acc_col);
-            ui.fill_rect(
-                Rect::new(px, py + ph - 0.003, pw, 0.003),
-                Color::from_rgba(255, 255, 255, 32),
+            let name_w = ui
+                .text(&pname)
+                .size(0.34)
+                .measure_using(&crate::core::BOLD_FONT)
+                .w;
+            let ph = 0.056f32;
+            let pw = (0.044 + seat_w + 0.030 + name_w + 0.028).clamp(0.16, 0.68);
+            let px = -0.955f32;
+            let py = -full_top + 0.042f32;
+            let tag_r = Rect::new(px, py, pw, ph);
+            let tag_path = tag_r.rounded(0.012);
+            ui.fill_path(&tag_path, Color::new(0.11, 0.12, 0.14, 0.80));
+            ui.stroke_path(&tag_path, 0.0022, Color::new(1.0, 1.0, 1.0, 0.12));
+
+            // WinUI 3 rounded vertical accent indicator pill
+            let ind_h = ph * 0.54;
+            ui.fill_path(
+                &Rect::new(px + 0.014, py + (ph - ind_h) * 0.5, 0.006, ind_h).rounded(0.003),
+                acc_col,
             );
-            ui.text(label)
-                .pos(px + 0.026, py + ph * 0.5)
+            let seat_x = px + 0.032;
+            ui.text(&seat_str)
+                .pos(seat_x, tag_r.center().y)
                 .anchor(0.0, 0.5)
                 .no_baseline()
-                .max_width(pw - 0.036)
-                .size(0.40)
-                .color(Color::from_rgba(244, 248, 255, 250))
+                .size(0.34)
+                .color(acc_col)
+                .draw_using(&crate::core::BOLD_FONT);
+            ui.text("·")
+                .pos(seat_x + seat_w + 0.014, tag_r.center().y)
+                .anchor(0.5, 0.5)
+                .no_baseline()
+                .size(0.32)
+                .color(Color::new(1.0, 1.0, 1.0, 0.36))
+                .draw_using(&crate::core::BOLD_FONT);
+            ui.text(&pname)
+                .pos(seat_x + seat_w + 0.028, tag_r.center().y)
+                .anchor(0.0, 0.5)
+                .no_baseline()
+                .max_width((pw - (0.060 + seat_w + 0.016)).max(0.08))
+                .size(0.34)
+                .color(Color::from_rgba(244, 246, 250, 246))
                 .draw_using(&crate::core::BOLD_FONT);
             return Ok(());
         }
@@ -2815,14 +2885,18 @@ impl Scene for GameScene {
                 draw_vp_frame(ui, rect_l, col_l, slot_l == active_slot);
                 draw_vp_frame(ui, rect_r, col_r, slot_r == active_slot);
 
-                // Top Battle Scoreboard + Live Tug-of-War Score Lead Bar
+                // Top Battle Scoreboard + Live Tug-of-War Score Lead Bar (WinUI 3 Dark rounded card)
                 let hdr_r = Rect::new(-0.968, -full_top + 0.028, 1.936, 0.198);
-                ui.fill_rect(hdr_r, Color::from_rgba(9, 14, 24, 224));
-                ui.fill_rect(Rect::new(hdr_r.x, hdr_r.y, 0.008, hdr_r.h), col_l);
-                ui.fill_rect(Rect::new(hdr_r.right() - 0.008, hdr_r.y, 0.008, hdr_r.h), col_r);
-                ui.fill_rect(
-                    Rect::new(hdr_r.x, hdr_r.bottom() - 0.003, hdr_r.w, 0.003),
-                    Color::from_rgba(255, 255, 255, 26),
+                let hdr_path = hdr_r.rounded(0.018);
+                ui.fill_path(&hdr_path, Color::new(0.12, 0.13, 0.15, 0.90));
+                ui.stroke_path(&hdr_path, 0.0025, Color::new(1.0, 1.0, 1.0, 0.12));
+                ui.fill_path(
+                    &Rect::new(hdr_r.x + 0.012, hdr_r.y + 0.024, 0.008, hdr_r.h - 0.048).rounded(0.004),
+                    col_l,
+                );
+                ui.fill_path(
+                    &Rect::new(hdr_r.right() - 0.020, hdr_r.y + 0.024, 0.008, hdr_r.h - 0.048).rounded(0.004),
+                    col_r,
                 );
 
                 let top_row_y = hdr_r.y + 0.068;
@@ -2890,9 +2964,9 @@ impl Scene for GameScene {
                     WHITE,
                 );
                 let diff_txt = if diff > 0 {
-                    format!("← +{:06}", diff)
+                    format!("L +{:06}", diff)
                 } else if diff < 0 {
-                    format!("+{:06} →", -diff)
+                    format!("R +{:06}", -diff)
                 } else {
                     "EVEN".to_string()
                 };
@@ -2923,11 +2997,12 @@ impl Scene for GameScene {
                                       total_sc: u64,
                                       st: (u32, f32, u32, [u32; 4])| {
                     let cr = Rect::new(x, card_y, w, card_h);
-                    ui.fill_rect(cr, Color::from_rgba(9, 14, 24, 224));
-                    ui.fill_rect(Rect::new(cr.x, cr.y, cr.w, 0.006), accent);
-                    ui.fill_rect(
-                        Rect::new(cr.x, cr.bottom() - 0.003, cr.w, 0.003),
-                        Color::from_rgba(255, 255, 255, 26),
+                    let cpath = cr.rounded(0.016);
+                    ui.fill_path(&cpath, Color::new(0.12, 0.13, 0.15, 0.90));
+                    ui.stroke_path(&cpath, 0.0025, Color::new(1.0, 1.0, 1.0, 0.12));
+                    ui.fill_path(
+                        &Rect::new(cr.x + 0.024, cr.y + 0.008, cr.w - 0.048, 0.005).rounded(0.0025),
+                        accent,
                     );
 
                     let pad = 0.034;
@@ -3063,25 +3138,30 @@ impl Scene for GameScene {
                     ui.fill_rect(Rect::new(qr.x - b, qr.y, b, qr.h), bc);
                     ui.fill_rect(Rect::new(qr.right(), qr.y, b, qr.h), bc);
 
-                    // Top-left corner nameplate pill inside quadrant
+                    // Clean WinUI 3 Dark rounded nameplate tag inside quadrant
                     let badge = format!("{seat} · {pname}   {:.2}%", st.1);
                     let tw = ui
                         .text(&badge)
-                        .size(0.31)
+                        .size(0.30)
                         .measure_using(&crate::core::BOLD_FONT)
                         .w;
-                    let pw = (tw + 0.056).clamp(0.20, qr.w * 0.62);
-                    let ph = 0.056;
+                    let pw = (tw + 0.056).clamp(0.20, qr.w * 0.64);
+                    let ph = 0.052;
                     let px = qr.x + 0.016;
                     let py = qr.y + 0.016;
-                    ui.fill_rect(Rect::new(px, py, pw, ph), Color::from_rgba(8, 13, 22, 212));
-                    ui.fill_rect(Rect::new(px, py, 0.007, ph), col);
+                    let qpath = Rect::new(px, py, pw, ph).rounded(0.010);
+                    ui.fill_path(&qpath, Color::new(0.11, 0.12, 0.14, 0.82));
+                    ui.stroke_path(&qpath, 0.002, Color::new(1.0, 1.0, 1.0, 0.12));
+                    ui.fill_path(
+                        &Rect::new(px + 0.012, py + ph * 0.22, 0.005, ph * 0.56).rounded(0.0025),
+                        col,
+                    );
                     ui.text(badge)
-                        .pos(px + 0.020, py + ph * 0.5)
+                        .pos(px + 0.026, py + ph * 0.5)
                         .anchor(0.0, 0.5)
                         .no_baseline()
-                        .max_width(pw - 0.028)
-                        .size(0.31)
+                        .max_width(pw - 0.034)
+                        .size(0.30)
                         .color(WHITE)
                         .draw_using(&crate::core::BOLD_FONT);
                 }

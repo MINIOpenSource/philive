@@ -710,7 +710,20 @@ impl Resource {
                 ((vp.3 as f32 * 0.5).round() as u32).max(1),
             );
             #[cfg(not(target_env = "ohos"))]
-            let (fw, fh) = (vp.2 as u32, vp.3 as u32);
+            let (fw, fh) = {
+                let raw_w = vp.2.max(1) as u32;
+                let raw_h = vp.3.max(1) as u32;
+                let max_d = 4096u32;
+                if raw_w > max_d || raw_h > max_d {
+                    let s = max_d as f32 / raw_w.max(raw_h) as f32;
+                    (
+                        ((raw_w as f32 * s).round() as u32).max(1),
+                        ((raw_h as f32 * s).round() as u32).max(1),
+                    )
+                } else {
+                    (raw_w, raw_h)
+                }
+            };
             self.chart_target = Some(MSRenderTarget::new((fw, fh), self.config.sample_count));
         }
         fn viewport(aspect_ratio: f32, (x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {

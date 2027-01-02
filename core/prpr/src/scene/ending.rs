@@ -218,16 +218,9 @@ impl EndingScene {
 
         // Top Header Ribbon
         let top_y = -top + 0.076;
-        ui.text("/")
-            .pos(-0.92, top_y)
-            .anchor(0.0, 0.5)
-            .no_baseline()
-            .size(0.64)
-            .color(Color::from_rgba(88, 214, 255, 255))
-            .draw_using(&BOLD_FONT);
         let hdr_r = ui
             .text("PhiLive")
-            .pos(-0.88, top_y)
+            .pos(-0.92, top_y)
             .anchor(0.0, 0.5)
             .no_baseline()
             .size(0.62)
@@ -707,6 +700,17 @@ impl Scene for EndingScene {
             self.sync_tournament_settlement(tm.now() as f32, force_init);
         }
         if crate::mirror::receiver_enabled() {
+            if !crate::mirror::host_tournament_mode() && !crate::track_window::has_ending_summary() {
+                crate::track_window::enter_ending_summary(
+                    self.result.score,
+                    self.result.accuracy as f32,
+                    self.result.max_combo,
+                    self.result.num_of_notes,
+                    self.result.counts,
+                    self.result.early,
+                    self.result.late,
+                );
+            }
             if let Some(action) = crate::mirror::take_ending_action() {
                 self.tr_start = f32::NAN;
                 self.next = action;
@@ -1159,20 +1163,12 @@ impl Scene for EndingScene {
 
         ui.alpha(pf, |ui| {
             let cy = -top + 0.082;
-            let tr = ui
-                .text("PhiLive")
+            ui.text("PhiLive")
                 .pos(-0.91, cy)
                 .anchor(0., 0.5)
                 .no_baseline()
                 .size(0.68)
                 .color(WHITE)
-                .draw_using(&BOLD_FONT);
-            ui.text("/")
-                .pos(tr.x - 0.018, cy)
-                .anchor(1., 0.5)
-                .no_baseline()
-                .size(0.68)
-                .color(Color::from_rgba(82, 212, 255, 255))
                 .draw_using(&BOLD_FONT);
         });
 

@@ -133,3 +133,12 @@ fav-added = Added to favorites (long press to manage)
 still-loading = Still loading...
 export = Export
 exporting = Exporting...
+
+replays = Replays
+replays-title = Replays
+replays-empty = No replays for this chart yet
+replays-empty-hint = Replays are saved automatically after playing
+replay-play = Play
+replay-export = Export
+replay-deleted = Replay deleted
+replay-delete-failed = Failed to delete replay

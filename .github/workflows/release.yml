@@ -8,15 +8,18 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.3.1)'
+        description: 'Release version (e.g. 0.4.0)'
         required: true
-        default: '0.3.1'
+        default: '0.4.0'
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
+  CARGO_PROFILE_RELEASE_LTO: "fat"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
 
 jobs:
   meta:
@@ -26,13 +29,22 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
     steps:
       - id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.version }}"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_VERSION"
           else
-            TAG="${{ github.ref_name }}"
+            TAG="$REF_NAME"
           fi
           VER="${TAG#v}"
+          if ! printf '%s' "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'; then
+            echo "Invalid release version format: $VER" >&2
+            exit 1
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
 
@@ -95,7 +107,7 @@ jobs:
           key: win-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLC, PLS, PLR, PLD, PLH, PLP (Windows ${{ matrix.arch }})
+      - name: Build PLC, PLS, PLR, PLD, PLH, PLP, PLU (Windows ${{ matrix.arch }})
         shell: pwsh
         env:
           PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
@@ -104,6 +116,7 @@ jobs:
           if (Get-Command choco -ErrorAction SilentlyContinue) { choco install -y nasm --no-progress | Out-Null; $env:PATH = "C:\Program Files\NASM;$env:PATH" }
           .\scripts\build-win-server.ps1 -Version "${{ needs.meta.outputs.version }}" -Arch "${{ matrix.arch }}"
           .\scripts\build-win-client.ps1 -Version "${{ needs.meta.outputs.version }}" -Arch "${{ matrix.arch }}"
+          .\scripts\build-win-unified.ps1 -Version "${{ needs.meta.outputs.version }}" -Arch "${{ matrix.arch }}"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -115,6 +128,7 @@ jobs:
             release/PLD-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
             release/PLH-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
             release/PLP-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
+            release/PLU-${{ needs.meta.outputs.version }}-windows-${{ matrix.arch }}.exe
           if-no-files-found: error
 
   linux:
@@ -175,7 +189,7 @@ jobs:
           key: linux-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLC, PLS, PLR, PLD, PLH, PLP (Linux ${{ matrix.arch }})
+      - name: Build PLC, PLS, PLR, PLD, PLH, PLP, PLU (Linux ${{ matrix.arch }})
         env:
           PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
         run: |
@@ -194,13 +208,14 @@ jobs:
             export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
           fi
 
+          cargo build --release --target "${{ matrix.triple }}" -p philive-server
+          cargo build --release --target "${{ matrix.triple }}" -p philive-player
           cargo build --release --target "${{ matrix.triple }}" \
             -p philive-client \
-            -p philive-server \
             -p philive-renderer \
             -p philive-dashboard \
-            -p philive-hub \
-            -p philive-player
+            -p philive-hub
+          cargo build --release --target "${{ matrix.triple }}" -p philive-unified
 
           VER="${{ needs.meta.outputs.version }}"
           ARCH="${{ matrix.arch }}"
@@ -212,6 +227,7 @@ jobs:
           cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-linux-${ARCH}"
           cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-linux-${ARCH}"
           cp "target/$TRIPLE/release/philive-player"    "release/PLP-${VER}-linux-${ARCH}"
+          cp "target/$TRIPLE/release/philive-unified"   "release/PLU-${VER}-linux-${ARCH}"
           chmod +x "release/"*"-linux-${ARCH}"
 
       - uses: actions/upload-artifact@v4
@@ -224,6 +240,7 @@ jobs:
             release/PLD-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
             release/PLH-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
             release/PLP-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
+            release/PLU-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}
           if-no-files-found: error
 
   macos:
@@ -262,18 +279,19 @@ jobs:
           key: macos-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLS, PLR (with Syphon), PLD, PLH, PLP (macOS ${{ matrix.arch }})
+      - name: Build PLS, PLR (with Syphon), PLD, PLH, PLP, PLU (macOS ${{ matrix.arch }}, no Client)
         env:
           PHILIVE_VERSION: ${{ needs.meta.outputs.version }}
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_macos }}
         run: |
           set -euo pipefail
+          cargo build --release --target "${{ matrix.triple }}" -p philive-server
+          cargo build --release --target "${{ matrix.triple }}" -p philive-player
           cargo build --release --target "${{ matrix.triple }}" \
-            -p philive-server \
             -p philive-renderer \
             -p philive-dashboard \
-            -p philive-hub \
-            -p philive-player
+            -p philive-hub
+          cargo build --release --target "${{ matrix.triple }}" -p philive-unified
 
           VER="${{ needs.meta.outputs.version }}"
           ARCH="${{ matrix.arch }}"
@@ -284,6 +302,7 @@ jobs:
           cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-macos-${ARCH}"
           cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-macos-${ARCH}"
           cp "target/$TRIPLE/release/philive-player"    "release/PLP-${VER}-macos-${ARCH}"
+          cp "target/$TRIPLE/release/philive-unified"   "release/PLU-${VER}-macos-${ARCH}"
           chmod +x "release/"*"-macos-${ARCH}"
 
       - uses: actions/upload-artifact@v4
@@ -295,6 +314,7 @@ jobs:
             release/PLD-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
             release/PLH-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
             release/PLP-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
+            release/PLU-${{ needs.meta.outputs.version }}-macos-${{ matrix.arch }}
           if-no-files-found: error
 
   android:
@@ -658,6 +678,8 @@ jobs:
   publish:
     needs: [meta, windows, linux, macos, android, ios, ohos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -666,14 +688,14 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Verify All 55 Release Assets
+      - name: Verify All 63 Release Assets
         run: |
           set -euo pipefail
           ls -lh dist/
           COUNT=$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')
           echo "Total artifacts collected: $COUNT"
-          if [ "$COUNT" -ne 55 ]; then
-            echo "Expected 55 artifacts (10 PLC + 45 PLS/PLR/PLD/PLH/PLP), got $COUNT" >&2
+          if [ "$COUNT" -ne 63 ]; then
+            echo "Expected 63 artifacts (10 PLC + 45 PLS/PLR/PLD/PLH/PLP + 8 PLU), got $COUNT" >&2
             exit 1
           fi
 
@@ -699,6 +721,7 @@ jobs:
               out.write(f"- `PLD-{ver}-<platform>`：控制台，1× SSAA 界面与半像素实时预览（同上 9 平台，共 9 个）\n")
               out.write(f"- `PLH-{ver}-<platform>`：一体化 Hub（内置 `PLS` + `PLR` 2× SSAA + `PLD`，同上 9 平台，共 9 个）\n")
               out.write(f"- `PLP-{ver}-<platform>`：独立回放播放器与判定调试器，2× SSAA 渲染（同上 9 平台，共 9 个）\n")
+              out.write(f"- `PLU-{ver}-<platform>`：PhiLive Unified 聚合可执行文件（通过 `-h/-d/-p/-r/-s/-c` 隔离启动，Windows `x86/x86_64/arm64`、Linux `x86/x86_64/arm64`、macOS `arm64/x86_64` 不含 Client，共 8 个）\n")
               if notes:
                   out.write(f"\n## 更新内容\n\n{notes}\n")
           PY

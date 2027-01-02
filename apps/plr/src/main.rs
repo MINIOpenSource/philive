@@ -160,6 +160,7 @@ fn parse_cli() -> Option<String> {
             }
             "--codec" if i + 1 < args.len() => {
                 codec = match args[i + 1].to_ascii_lowercase().as_str() {
+                    "h264" | "avc" => prpr::rephi::VideoCodec::H264,
                     "av1" => prpr::rephi::VideoCodec::Av1,
                     _ => prpr::rephi::VideoCodec::H265,
                 };
@@ -190,7 +191,9 @@ fn parse_cli() -> Option<String> {
             rainbow,
             hud,
             codec,
+            encode_opts: prpr::rephi::EncodeAdvancedOptions::default(),
             exit_on_finish: true,
+            show_progress_ui: true,
         });
     }
     prpr::auth::set_client_credentials(auth_secret, auth_token);
@@ -201,9 +204,9 @@ fn build_plr_window_conf() -> Conf {
     let mut conf = build_conf();
     if !prpr::rephi::is_offline_rendering() {
         conf.window_title = "PhiLive Renderer".to_owned();
-        conf.window_width = 390;
-        conf.window_height = 290;
-        conf.window_resizable = true;
+        conf.window_width = 436;
+        conf.window_height = 330;
+        conf.window_resizable = false;
         #[cfg(any(
             target_os = "windows",
             target_os = "macos",
@@ -211,7 +214,7 @@ fn build_plr_window_conf() -> Conf {
         ))]
         {
             miniquad::native::custom_chrome::enable(true);
-            miniquad::native::custom_chrome::set_min_size(360, 260);
+            miniquad::native::custom_chrome::set_min_size(436, 330);
         }
     } else {
         conf.window_title = "PhiLive Offline Renderer".to_owned();
@@ -246,7 +249,6 @@ async fn run_plr(server_target: Option<String>) -> Result<()> {
     next_frame().await;
 
     let profile = RenderProfile::Broadcast2xSsaa;
-    let (plg_rw, plg_rh) = profile.plg_render_size();
 
     let initial_scene: Box<dyn prpr::scene::Scene> =
         if let Some(render_cfg) = prpr::rephi::take_offline_render_config() {
@@ -263,7 +265,7 @@ async fn run_plr(server_target: Option<String>) -> Result<()> {
         let ssaa_clone = std::rc::Rc::clone(&ssaa_rt);
         Main::new(initial_scene, TimeManager::default(), move || {
             let (rw, rh) = if !prpr::rephi::is_offline_ui_active() {
-                (plg_rw, plg_rh)
+                prpr::spout_out::get_broadcast_layout().plg_render_size(profile)
             } else {
                 (
                     (screen_width().round().max(1.0) as u32).saturating_mul(2).min(7680),
@@ -320,6 +322,7 @@ async fn run_plr(server_target: Option<String>) -> Result<()> {
             };
             if live_broadcast {
                 if spout_due {
+                    let (plg_rw, plg_rh) = prpr::spout_out::get_broadcast_layout().plg_render_size(profile);
                     let rt = {
                         let mut guard = ssaa_rt.borrow_mut();
                         let need_new = guard

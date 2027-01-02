@@ -97,15 +97,13 @@ async fn run_pld(server_target: Option<String>) -> Result<()> {
 
     // PLD UI renders at 1x SSAA; embedded live preview runs at HalfPixel1xSsaa (2176x1528, PLG 1632x1244 @ 1x SSAA)
     let profile = RenderProfile::HalfPixel1xSsaa;
-    let (plg_rw, plg_rh) = profile.plg_render_size();
-
     let preview_rt: std::rc::Rc<std::cell::RefCell<Option<(u32, u32, RenderTarget)>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
     let mut main = {
         let rt_clone = std::rc::Rc::clone(&preview_rt);
         Main::new(initial_scene, TimeManager::default(), move || {
             let (rw, rh) = if !prpr::rephi::is_offline_ui_active() {
-                (plg_rw, plg_rh)
+                prpr::spout_out::get_broadcast_layout().plg_render_size(profile)
             } else {
                 (
                     screen_width().round().max(1.0) as u32,
@@ -163,47 +161,34 @@ async fn run_pld(server_target: Option<String>) -> Result<()> {
 
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             main.update()?;
-            let use_pld = !prpr::rephi::is_offline_ui_active();
-            let preview_due = if use_pld {
-                prpr::spout_out::take_spout_60fps_tick(&mut last_preview_tick)
-            } else {
-                true
-            };
-            if use_pld {
-                if preview_due {
-                    let rt = {
-                        let mut guard = preview_rt.borrow_mut();
-                        let need_new = guard
-                            .as_ref()
-                            .map(|(w, h, _)| *w != plg_rw || *h != plg_rh)
-                            .unwrap_or(true);
-                        if need_new {
-                            let new_rt = render_target(plg_rw, plg_rh);
-                            new_rt.texture.set_filter(FilterMode::Linear);
-                            *guard = Some((plg_rw, plg_rh, new_rt));
-                        }
-                        guard.as_ref().unwrap().2.clone()
-                    };
-                    prpr::ui::set_global_ui_render_target(Some(rt));
-                    main.viewport = Some((0, 0, plg_rw as i32, plg_rh as i32));
-                    main.render(&mut painter)?;
-                    prpr::ui::set_global_ui_render_target(None);
-                }
-                if let Some((_, _, rt)) = preview_rt.borrow().as_ref() {
-                    let comp_tex = if preview_due {
-                        preview_compositor.composite_and_publish(rt.texture)
-                    } else {
-                        preview_compositor.preview_texture().unwrap_or(rt.texture)
-                    };
-                    dashboard.render(&mut painter, comp_tex, live_fps_display);
-                }
-            } else {
-                prpr::ui::set_global_ui_render_target(None);
-                main.viewport = None;
+            let preview_due = prpr::spout_out::take_spout_60fps_tick(&mut last_preview_tick);
+            if preview_due {
+                let (plg_rw, plg_rh) = prpr::spout_out::get_broadcast_layout().plg_render_size(profile);
+                let rt = {
+                    let mut guard = preview_rt.borrow_mut();
+                    let need_new = guard
+                        .as_ref()
+                        .map(|(w, h, _)| *w != plg_rw || *h != plg_rh)
+                        .unwrap_or(true);
+                    if need_new {
+                        let new_rt = render_target(plg_rw, plg_rh);
+                        new_rt.texture.set_filter(FilterMode::Linear);
+                        *guard = Some((plg_rw, plg_rh, new_rt));
+                    }
+                    guard.as_ref().unwrap().2.clone()
+                };
+                prpr::ui::set_global_ui_render_target(Some(rt));
+                main.viewport = Some((0, 0, plg_rw as i32, plg_rh as i32));
                 main.render(&mut painter)?;
-                if !prpr::rephi::is_offline_rendering() {
-                    dashboard.render_titlebar_overlay(&mut painter, live_fps_display);
-                }
+                prpr::ui::set_global_ui_render_target(None);
+            }
+            if let Some((_, _, rt)) = preview_rt.borrow().as_ref() {
+                let comp_tex = if preview_due {
+                    preview_compositor.composite_and_publish(rt.texture)
+                } else {
+                    preview_compositor.preview_texture().unwrap_or(rt.texture)
+                };
+                dashboard.render(&mut painter, comp_tex, live_fps_display);
             }
             prpr::ext::flush_pending_texture_deletions();
             Ok(())

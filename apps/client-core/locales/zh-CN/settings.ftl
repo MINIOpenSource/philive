@@ -45,6 +45,10 @@ item-preferred-sample-rate = 首选采样率
 preferred-sample-rate-default = 系统默认
 item-audio-buffer-size = 音频缓冲区大小
 
+item-judge-mode = 判定模式
+judge-mode-default = 默认
+judge-mode-enhanced = 增强判定
+judge-mode-challenge = 课题模式
 item-show-acc = 显示实时准度
 item-show-avg-fps = 显示平均帧率
 item-show-avg-fps-sub = 在结算界面显示平均帧率
@@ -81,30 +85,3 @@ about-content =
   基于 Phira（v0.8.3）衍生，遵循 GPL-3.0 协议。
 
   与 Phira 官方、南京鸽游网络有限公司及《Phigros》官方无关联。
-
-  上游 Phira 工作人员名单（字典序）
-  开发
-  { $development }
-
-  运维
-  { $operations }
-
-  文档
-  { $documentation }
-
-  美术
-  { $art }
-
-  音乐
-  { $music }
-
-  音效
-  { $audio }
-
-  社区管理
-  { $community }
-
-  本地化
-  { $localization }
-
-  以及许多志愿谱面审核员！完整列表参见 https://phira.moe/staff

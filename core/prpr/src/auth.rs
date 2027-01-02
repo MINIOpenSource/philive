@@ -3,16 +3,16 @@
 //! Default mode is `AuthMode::Open` for zero-config LAN use.
 //! Configuring a shared secret (`PHILIVE_AUTH_SECRET` / `--auth-secret`), static token
 //! (`PHILIVE_AUTH_TOKEN` / `--auth-token`), or `<app_dir>/auth.json` activates verification
-//! across Mirror TCP (`:29483`), StudioBus TCP (`:29485`), and WebLive HTTP API (`:29484`).
+//! across Mirror TCP (`:29483`), StudioBus TCP (`:29485`), and WebLive HTTP API (`:29488`).
 
 use hmac::{Hmac, Mac};
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::Path,
-    sync::RwLock,
+    sync::{Mutex, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
@@ -105,7 +105,9 @@ pub struct AuthProof {
 pub enum AuthError {
     MissingCredentials,
     RoleMismatch,
+    SubjectMismatch,
     ExpiredTimestamp,
+    ReplayedNonce,
     InvalidCredentials,
     MisconfiguredServer,
 }
@@ -115,7 +117,9 @@ impl std::fmt::Display for AuthError {
         match self {
             Self::MissingCredentials => write!(f, "缺少鉴权凭据"),
             Self::RoleMismatch => write!(f, "鉴权角色不匹配"),
+            Self::SubjectMismatch => write!(f, "鉴权主体标识不匹配"),
             Self::ExpiredTimestamp => write!(f, "鉴权时间戳已过期"),
+            Self::ReplayedNonce => write!(f, "鉴权重放请求被拒绝"),
             Self::InvalidCredentials => write!(f, "鉴权凭据无效"),
             Self::MisconfiguredServer => write!(f, "服务端鉴权配置缺失密钥"),
         }
@@ -126,6 +130,29 @@ impl std::error::Error for AuthError {}
 
 static SERVER_AUTH: OnceCell<RwLock<AuthConfig>> = OnceCell::new();
 static CLIENT_AUTH: OnceCell<RwLock<ClientAuthCredentials>> = OnceCell::new();
+static NONCE_CACHE: OnceCell<Mutex<HashMap<String, u64>>> = OnceCell::new();
+const MAX_NONCE_CACHE_ENTRIES: usize = 8192;
+
+fn check_and_record_nonce(key: String, now_secs: u64, ttl_secs: u64) -> Result<(), AuthError> {
+    let cache = NONCE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut guard) = cache.lock() else {
+        return Ok(());
+    };
+    let expiry_window = ttl_secs.max(1);
+    if guard.len() >= MAX_NONCE_CACHE_ENTRIES / 2 {
+        guard.retain(|_, &mut seen_at| now_secs.saturating_sub(seen_at) <= expiry_window);
+    }
+    if let Some(&seen_at) = guard.get(&key) {
+        if now_secs.saturating_sub(seen_at) <= expiry_window {
+            return Err(AuthError::ReplayedNonce);
+        }
+    }
+    if guard.len() >= MAX_NONCE_CACHE_ENTRIES {
+        guard.clear();
+    }
+    guard.insert(key, now_secs);
+    Ok(())
+}
 
 #[derive(Clone, Debug, Default)]
 struct ClientAuthCredentials {
@@ -251,12 +278,9 @@ fn unix_now_secs() -> u64 {
 }
 
 fn ct_eq_str(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
-    }
-    bool::from(ab.ct_eq(bb))
+    let da = Sha256::digest(a.as_bytes());
+    let db = Sha256::digest(b.as_bytes());
+    bool::from(da.as_slice().ct_eq(db.as_slice()))
 }
 
 pub fn compute_hmac_hex(
@@ -313,11 +337,34 @@ pub fn build_proof_with_credentials(
 }
 
 pub fn verify_proof(expected_role: AuthRole, proof: Option<&AuthProof>) -> Result<(), AuthError> {
+    verify_proof_for_subject(expected_role, None, proof)
+}
+
+pub fn verify_proof_for_subject(
+    expected_role: AuthRole,
+    expected_subject: Option<&str>,
+    proof: Option<&AuthProof>,
+) -> Result<(), AuthError> {
     let cfg = server_auth_lock()
         .read()
         .map(|g| g.clone())
         .unwrap_or_default();
-    verify_proof_against_config(&cfg, expected_role, proof, unix_now_secs())
+    let now = unix_now_secs();
+    verify_proof_against_config(&cfg, expected_role, proof, now)?;
+    if cfg.mode != AuthMode::Open {
+        if let Some(p) = proof {
+            if let Some(exp_subj) = expected_subject.filter(|s| !s.is_empty()) {
+                if !p.subject.is_empty() && p.subject != exp_subj {
+                    return Err(AuthError::SubjectMismatch);
+                }
+            }
+            if cfg.mode == AuthMode::HmacSha256 && p.scheme != "token" {
+                let key = format!("{}:{}:{}:{}", p.role.as_str(), p.subject, p.timestamp, p.nonce);
+                check_and_record_nonce(key, now, cfg.max_clock_skew_secs)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn verify_proof_against_config(
@@ -421,7 +468,13 @@ pub fn verify_http_request(
         .tokens
         .get(role.as_str())
         .or_else(|| cfg.tokens.get("*"))
-        .or(cfg.shared_secret.as_ref())
+        .or_else(|| {
+            if cfg.mode == AuthMode::SharedToken {
+                cfg.shared_secret.as_ref()
+            } else {
+                None
+            }
+        })
         .ok_or(AuthError::MisconfiguredServer)?;
 
     if ct_eq_str(provided, expected) {
@@ -503,5 +556,68 @@ mod tests {
             verify_proof_against_config(&cfg, AuthRole::Dashboard, Some(&proof), now),
             Err(AuthError::InvalidCredentials)
         );
+    }
+
+    static TEST_AUTH_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn hmac_replay_and_subject_mismatch_rejected() {
+        let _guard = TEST_AUTH_LOCK.lock().unwrap();
+        let cfg = AuthConfig {
+            mode: AuthMode::HmacSha256,
+            shared_secret: Some("replay-test-secret".to_string()),
+            max_clock_skew_secs: 60,
+            ..Default::default()
+        };
+        configure_runtime(cfg);
+        let proof = build_proof_with_credentials(
+            AuthRole::Client,
+            "tablet-A",
+            Some("replay-test-secret"),
+            None,
+        )
+        .unwrap();
+        // Subject mismatch rejected before consuming nonce
+        assert_eq!(
+            verify_proof_for_subject(AuthRole::Client, Some("tablet-B"), Some(&proof)),
+            Err(AuthError::SubjectMismatch)
+        );
+        // First valid presentation succeeds
+        assert!(verify_proof_for_subject(AuthRole::Client, Some("tablet-A"), Some(&proof)).is_ok());
+        // Replay of the exact same proof is rejected
+        assert_eq!(
+            verify_proof_for_subject(AuthRole::Client, Some("tablet-A"), Some(&proof)),
+            Err(AuthError::ReplayedNonce)
+        );
+        // Reset global auth config back to Open so other tests stay unaffected
+        configure_runtime(AuthConfig::default());
+    }
+
+    #[test]
+    fn http_request_does_not_accept_hmac_master_secret_as_plaintext_token() {
+        let _guard = TEST_AUTH_LOCK.lock().unwrap();
+        let mut cfg = AuthConfig {
+            mode: AuthMode::HmacSha256,
+            shared_secret: Some("master-hmac-key".to_string()),
+            protect_weblive: true,
+            ..Default::default()
+        };
+        configure_runtime(cfg.clone());
+        assert_eq!(
+            verify_http_request(AuthRole::LiveEventApi, Some("Bearer master-hmac-key"), ""),
+            Err(AuthError::MisconfiguredServer)
+        );
+        cfg.tokens
+            .insert("live_event".to_string(), "dedicated-http-token".to_string());
+        configure_runtime(cfg);
+        assert!(
+            verify_http_request(AuthRole::LiveEventApi, Some("Bearer dedicated-http-token"), "")
+                .is_ok()
+        );
+        assert_eq!(
+            verify_http_request(AuthRole::LiveEventApi, Some("Bearer master-hmac-key"), ""),
+            Err(AuthError::InvalidCredentials)
+        );
+        configure_runtime(AuthConfig::default());
     }
 }

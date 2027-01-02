@@ -26,6 +26,7 @@ pub struct DrawText<'a, 's, 'ui> {
     max_width: Option<f32>,
     baseline: bool,
     multiline: bool,
+    tnum: bool,
     scale: Matrix,
     h_align: HorizontalAlign,
 }
@@ -42,6 +43,7 @@ impl<'a, 's, 'ui> DrawText<'a, 's, 'ui> {
             max_width: None,
             baseline: true,
             multiline: false,
+            tnum: false,
             scale: Matrix::identity(),
             h_align: HorizontalAlign::Left,
         }
@@ -84,6 +86,13 @@ impl<'a, 's, 'ui> DrawText<'a, 's, 'ui> {
 
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
+        self
+    }
+
+    /// Enable tabular numerals (`tnum`): ASCII digits `'0'..='9'` share the same advance width
+    /// (max digit advance of the active font) and are centered within each cell without changing font.
+    pub fn tnum(mut self) -> Self {
+        self.tnum = true;
         self
     }
 
@@ -257,11 +266,44 @@ impl<'a, 's, 'ui> DrawText<'a, 's, 'ui> {
         (section, (bound.min.x, bound.min.y, bound.width(), height))
     }
 
+    fn measure_tnum(&self, text: &str, painter: &TextPainter) -> (f32, f32, f32) {
+        let vp = get_viewport();
+        let scale = self.get_scale(vp.2);
+        let fonts = painter.brush.fonts();
+        let font0 = fonts[0].as_scaled(scale);
+        let line_height = if self.baseline { font0.ascent() } else { font0.height() };
+        let digit_w = ('0'..='9')
+            .map(|d| font0.h_advance(font0.glyph_id(d)))
+            .fold(0.0f32, f32::max);
+        let mut total_w = 0.0f32;
+        for c in text.chars() {
+            if c.is_ascii_digit() {
+                total_w += digit_w;
+            } else {
+                let fid = if fonts.len() > 1 && fonts[0].glyph_id(c).0 == 0 && fonts[1].glyph_id(c).0 != 0 {
+                    1
+                } else {
+                    0
+                };
+                let sf = fonts[fid].as_scaled(scale);
+                total_w += sf.h_advance(sf.glyph_id(c));
+            }
+        }
+        (total_w, line_height, digit_w)
+    }
+
     pub fn measure_with_font(&mut self, mut painter: Option<&mut TextPainter>) -> Rect {
         let text = self.text.take().unwrap();
-        let (_, bound) = self.measure_inner(&text, &mut painter);
+        let rect = if self.tnum && !self.multiline {
+            let p_ref: &TextPainter = painter.as_deref().unwrap_or(&self.ui.text_painter);
+            let (w, h, _) = self.measure_tnum(&text, p_ref);
+            self.bounds((0., 0., w, h))
+        } else {
+            let (_, bound) = self.measure_inner(&text, &mut painter);
+            self.bounds(bound)
+        };
         self.text = Some(text);
-        self.bounds(bound)
+        rect
     }
 
     pub fn measure_using(&mut self, font: &'static LocalKey<RefCell<Option<TextPainter>>>) -> Rect {
@@ -275,15 +317,57 @@ impl<'a, 's, 'ui> DrawText<'a, 's, 'ui> {
 
     pub fn draw_with_font(&mut self, mut painter: Option<&mut TextPainter>) -> Rect {
         let text = std::mem::take(&mut self.text).unwrap();
-        let (section, bound) = self.measure_inner(&text, &mut painter);
-        let rect = self.bounds(bound);
         let vp = get_viewport();
         let s = vp.2 as f32 / 2.;
-        if let Some(painter) = &mut painter {
-            painter.brush.queue(section);
+        let rect = if self.tnum && !self.multiline {
+            let scale = self.get_scale(vp.2);
+            let (w, h, digit_w) = {
+                let p_ref: &TextPainter = painter.as_deref().unwrap_or(&self.ui.text_painter);
+                self.measure_tnum(&text, p_ref)
+            };
+            let rect = self.bounds((0., 0., w, h));
+            let active_painter: &mut TextPainter = painter.as_deref_mut().unwrap_or(&mut self.ui.text_painter);
+            let mut cursor_x = 0.0f32;
+            for (i, c) in text.char_indices() {
+                let ch_slice = &text[i..i + c.len_utf8()];
+                let (fid, adv, cell_w) = {
+                    let fonts = active_painter.brush.fonts();
+                    if c.is_ascii_digit() {
+                        let sf = fonts[0].as_scaled(scale);
+                        (0usize, sf.h_advance(sf.glyph_id(c)), digit_w)
+                    } else {
+                        let fid = if fonts.len() > 1 && fonts[0].glyph_id(c).0 == 0 && fonts[1].glyph_id(c).0 != 0 {
+                            1
+                        } else {
+                            0
+                        };
+                        let sf = fonts[fid].as_scaled(scale);
+                        let adv = sf.h_advance(sf.glyph_id(c));
+                        (fid, adv, adv)
+                    }
+                };
+                let gx = cursor_x + (cell_w - adv) * 0.5;
+                active_painter.brush.queue(Section {
+                    screen_position: (gx, 0.0),
+                    text: vec![Text::new(ch_slice)
+                        .with_scale(scale)
+                        .with_color(self.color)
+                        .with_font_id(FontId(fid))],
+                    ..Section::default()
+                });
+                cursor_x += cell_w;
+            }
+            rect
         } else {
-            self.ui.text_painter.brush.queue(section);
-        }
+            let (section, bound) = self.measure_inner(&text, &mut painter);
+            let rect = self.bounds(bound);
+            if let Some(painter) = &mut painter {
+                painter.brush.queue(section);
+            } else {
+                self.ui.text_painter.brush.queue(section);
+            }
+            rect
+        };
         let (draw_x, draw_y) = if self.scale == Matrix::identity() && vp.2 > 0 && vp.3 > 0 {
             let hw = vp.2 as f32 * 0.5;
             let hh = vp.3 as f32 * 0.5;
@@ -328,7 +412,14 @@ static TEXTURE_DIM: Lazy<u32> = Lazy::new(|| unsafe {
     use miniquad::gl::*;
     let mut size = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mut size);
-    (size as u32).min(4096)
+    // Keep initial per-painter atlas compact on mobile/OHOS (4 TextPainters × 1024² RGBA8 = 16 MB
+    // instead of 4 × 4096² = 256 MB!) to avoid tiled-GPU texture ghosting stalls on glyph uploads.
+    // GlyphBrush automatically grows the atlas via `BrushError::TextureTooSmall` if ever needed.
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    let cap = 1024u32;
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    let cap = 2048u32;
+    (size as u32).clamp(512, cap)
 });
 
 #[derive(Clone)]
@@ -360,10 +451,15 @@ impl TextPainter {
         if let Some(fallback) = fallback {
             fonts.push(fallback);
         }
-        let mut brush = GlyphBrushBuilder::using_fonts(fonts).build();
         let dim = *TEXTURE_DIM;
-        brush.resize_texture(dim, dim);
-        // TODO optimize
+        // Relax subpixel/scale cache tolerances on high-DPI displays so scrolling lists and
+        // animated counters don't rasterize 10x redundant copies of complex CJK glyphs!
+        let brush = GlyphBrushBuilder::using_fonts(fonts)
+            .initial_cache_size((dim, dim))
+            .draw_cache_position_tolerance(1.0)
+            .draw_cache_scale_tolerance(1.0)
+            .draw_cache_align_4x4(true)
+            .build();
         let cache_texture = Self::new_cache_texture(brush.texture_dimensions());
         Self {
             brush,
@@ -393,27 +489,25 @@ impl TextPainter {
 
     fn submit(&mut self, tr: Matrix, alpha: f32) {
         let mut flushed = false;
+        let tex_id = self.cache_texture.raw_miniquad_texture_handle().gl_internal_id();
         loop {
+            let cur_tex_id = self.cache_texture.raw_miniquad_texture_handle().gl_internal_id();
+            let _ = tex_id;
             match self.brush.process_queued(
                 |rect, tex_data| unsafe {
+                    use miniquad::gl::*;
+                    const GL_TEXTURE0_ENUM: u32 = 0x84C0;
                     if !flushed {
                         get_internal_gl().flush();
                         flushed = true;
                     }
-                    use miniquad::gl::*;
-                    const GL_ACTIVE_TEXTURE_ENUM: u32 = 0x84E0;
-                    const GL_TEXTURE_BINDING_2D_ENUM: u32 = 0x8069;
-                    let mut prev_active: GLint = 0;
-                    let mut prev_tex: GLint = 0;
-                    let mut prev_unpack: GLint = 4;
-                    glGetIntegerv(GL_ACTIVE_TEXTURE_ENUM, &mut prev_active);
-                    glActiveTexture(GL_TEXTURE0);
-                    glGetIntegerv(GL_TEXTURE_BINDING_2D_ENUM, &mut prev_tex);
-                    glGetIntegerv(GL_UNPACK_ALIGNMENT, &mut prev_unpack);
+                    // Avoid synchronous `glGetIntegerv` driver readbacks on every glyph upload!
+                    glActiveTexture(GL_TEXTURE0_ENUM);
                     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-                    glBindTexture(GL_TEXTURE_2D, self.cache_texture.raw_miniquad_texture_handle().gl_internal_id());
+                    glBindTexture(GL_TEXTURE_2D, cur_tex_id);
+                    let needed = tex_data.len() * 4;
                     self.data_buffer.clear();
-                    self.data_buffer.reserve(tex_data.len() * 4);
+                    self.data_buffer.reserve(needed);
                     static GAMMA_LUT: Lazy<[u8; 256]> = Lazy::new(|| {
                         std::array::from_fn(|i| {
                             if i == 0 {
@@ -424,8 +518,12 @@ impl TextPainter {
                         })
                     });
                     let lut = &*GAMMA_LUT;
-                    for alpha in tex_data {
-                        self.data_buffer.extend_from_slice(&[255, 255, 255, lut[*alpha as usize]]);
+                    for &a in tex_data {
+                        let ga = lut[a as usize];
+                        self.data_buffer.push(255);
+                        self.data_buffer.push(255);
+                        self.data_buffer.push(255);
+                        self.data_buffer.push(ga);
                     }
                     glTexSubImage2D(
                         GL_TEXTURE_2D,
@@ -438,9 +536,6 @@ impl TextPainter {
                         GL_UNSIGNED_BYTE,
                         self.data_buffer.as_ptr() as _,
                     );
-                    glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack);
-                    glBindTexture(GL_TEXTURE_2D, prev_tex as GLuint);
-                    glActiveTexture(prev_active as GLenum);
                 },
                 |vertex| {
                     let pos = &vertex.pixel_coords;

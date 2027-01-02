@@ -80,25 +80,7 @@ impl MainScene {
     pub async fn new(fallback: FontArc) -> Result<Self> {
         Self::init().await?;
 
-        #[cfg(closed)]
-        let bgm = {
-            let bgm_clip = AudioClip::new(crate::load_res("res/bgm").await)?;
-            Some(UI_AUDIO.with(|it| {
-                it.borrow_mut().create_music(
-                    bgm_clip,
-                    sasa::MusicParams {
-                        amplifier: get_data().config.volume_bgm,
-                        loop_mix_time: 5.46,
-                        command_buffer_size: 64,
-                        ..Default::default()
-                    },
-                )
-            })?)
-        };
-        #[cfg(not(closed))]
-        let bgm = None;
-
-        let mut sf = Self::new_inner(bgm, fallback).await?;
+        let mut sf = Self::new_inner(None, fallback).await?;
         sf.pages.push(Box::new(HomePage::new(Arc::clone(&sf.icons)).await?));
         Ok(sf)
     }
@@ -352,6 +334,7 @@ impl Scene for MainScene {
                             let config: ResPackInfo =
                                 serde_yaml::from_reader(zip.by_name("info.yml").context("missing info.yml")?).context("invalid info.yml")?;
                             config.verify()?;
+                            const MAX_RESPACK_ASSET_BYTES: u64 = 64 * 1024 * 1024;
                             let mut buffer = Vec::new();
                             for file in [
                                 "click.png",
@@ -364,21 +347,27 @@ impl Scene for MainScene {
                                 "hold_mh.png",
                                 "hit_fx.png",
                             ] {
-                                let mut entry = zip.by_name(file).with_context(|| format!("missing file: {file}"))?;
+                                let entry = zip.by_name(file).with_context(|| format!("missing file: {file}"))?;
                                 buffer.clear();
-                                entry.read_to_end(&mut buffer)?;
+                                entry.take(MAX_RESPACK_ASSET_BYTES + 1).read_to_end(&mut buffer)?;
+                                if buffer.len() as u64 > MAX_RESPACK_ASSET_BYTES {
+                                    anyhow::bail!("resource pack image too large: {file}");
+                                }
                                 image::load_from_memory(&buffer).with_context(|| format!("failed to load image: {file}"))?;
                             }
 
                             for audio in ["click", "drag", "flick", "ending"] {
                                 for ext in [".ogg", ".wav", ".mp3"] {
-                                    let mut entry = match zip.by_name(format!("{audio}{ext}").as_str()) {
+                                    let entry = match zip.by_name(format!("{audio}{ext}").as_str()) {
                                         Err(zip::result::ZipError::FileNotFound) => continue,
                                         Err(err) => return Err(err.into()),
                                         Ok(file) => file,
                                     };
                                     buffer.clear();
-                                    entry.read_to_end(&mut buffer)?;
+                                    entry.take(MAX_RESPACK_ASSET_BYTES + 1).read_to_end(&mut buffer)?;
+                                    if buffer.len() as u64 > MAX_RESPACK_ASSET_BYTES {
+                                        anyhow::bail!("resource pack audio too large: {audio}{ext}");
+                                    }
                                     AudioClip::new(mem::take(&mut buffer)).with_context(|| format!("failed to load audio: {audio}"))?;
                                     break;
                                 }
@@ -435,8 +424,16 @@ impl Scene for MainScene {
                             continue;
                         };
                         let mut to_tempfile = || -> std::io::Result<_> {
+                            const MAX_NESTED_ZIP_BYTES: u64 = 512 * 1024 * 1024;
                             let mut tf = tempfile()?;
-                            std::io::copy(&mut file, &mut tf)?;
+                            let mut limited = (&mut file).take(MAX_NESTED_ZIP_BYTES + 1);
+                            let written = std::io::copy(&mut limited, &mut tf)?;
+                            if written > MAX_NESTED_ZIP_BYTES {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "nested chart archive exceeds maximum allowed size",
+                                ));
+                            }
                             tf.seek(SeekFrom::Start(0))?;
                             Ok(tf)
                         };
@@ -497,7 +494,7 @@ impl Scene for MainScene {
                         let charts = dir::charts()?;
                         for chart in self.batch_imported_charts.drain(..) {
                             if let ImportChart::Imported(chart, _) = chart {
-                                let path = format!("{charts}{}", chart.local_path);
+                                let path = format!("{charts}/{}", chart.local_path);
                                 let _ = std::fs::remove_dir_all(path);
                             }
                         }

@@ -103,6 +103,10 @@ impl BillBoard {
         self.messages.push(msg);
     }
 
+    pub fn clear(&mut self) {
+        self.messages.clear();
+    }
+
     pub fn render(&mut self, ui: &mut Ui, t: f32) {
         let rt = 1. - PADDING;
         let tp = -ui.top + PADDING;

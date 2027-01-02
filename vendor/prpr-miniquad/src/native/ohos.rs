@@ -128,7 +128,10 @@ impl NativeDisplay for OHOSDisplay {
         (self.screen_width as _, self.screen_height as _)
     }
     fn dpi_scale(&self) -> f32 {
-        1.
+        // Keep miniquad dpi_scale == 1.0 (matching android.rs) so prpr's Judge::touch_transform,
+        // get_viewport(), and raw OH_NativeXComponent physical touch coordinates stay 1:1 aligned.
+        // StudioCtx/Dashboard read `display_density()` separately for logical UI scaling.
+        1.0
     }
     fn high_dpi(&self) -> bool {
         true
@@ -1037,6 +1040,17 @@ pub fn set_dpi_scale(scale: f64) {
     if scale.is_finite() && scale >= 0.5 {
         let x100 = (scale.clamp(0.75, 4.0) * 100.0).round() as u32;
         OHOS_DPI_SCALE_X100.store(x100, Ordering::Relaxed);
+    }
+}
+
+/// Returns the HarmonyOS display density (`densityPixels`, e.g. 2.0–3.0) for Studio UI scaling
+/// without altering `miniquad::dpi_scale()` (which must remain 1.0 for prpr touch/judge parity).
+pub fn display_density() -> f32 {
+    let x100 = OHOS_DPI_SCALE_X100.load(Ordering::Relaxed);
+    if x100 >= 50 {
+        (x100 as f32 / 100.0).clamp(1.0, 4.0)
+    } else {
+        1.0
     }
 }
 

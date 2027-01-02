@@ -702,7 +702,10 @@ impl<'a> Ui<'a> {
             stencil: Some(0),
             color: None,
         });
-        let viewport = viewport.unwrap_or_else(|| (0, 0, screen_width() as i32, screen_height() as i32));
+        let viewport = viewport.unwrap_or_else(|| {
+            let (pw, ph) = unsafe { get_internal_gl() }.quad_context.screen_size();
+            (0, 0, pw.round().max(1.0) as i32, ph.round().max(1.0) as i32)
+        });
         Self {
             top: viewport.3 as f32 / viewport.2 as f32,
             viewport,

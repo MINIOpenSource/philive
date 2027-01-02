@@ -24,8 +24,6 @@ pub struct Tabs<T> {
     content_progress: Anim<f32>,
     prev_go_up: bool,
     prev: usize,
-
-    changed: bool,
 }
 
 impl<T> Tabs<T> {
@@ -53,27 +51,11 @@ impl<T> Tabs<T> {
             content_progress: Anim::new(1.),
             prev_go_up: false,
             prev: 0,
-
-            changed: false,
         }
     }
 
     pub fn selected(&self) -> &T {
         &self.items[self.selected].value
-    }
-
-    pub fn selected_mut(&mut self) -> &mut T {
-        &mut self.items[self.selected].value
-    }
-
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.items.iter_mut().map(|item| &mut item.value)
-    }
-
-    pub fn changed(&mut self) -> bool {
-        let changed = self.changed;
-        self.changed = false;
-        changed
     }
 
     pub fn goto(&mut self, t: f32, index: usize) {
@@ -94,8 +76,6 @@ impl<T> Tabs<T> {
         self.y_upper.begin(t, upper);
         self.y_lower.begin(t, lower);
         self.content_progress.start(0., 1., t, Self::CONTENT_DURATION);
-
-        self.changed = true;
     }
 
     pub fn touch(&mut self, touch: &Touch, t: f32) -> bool {

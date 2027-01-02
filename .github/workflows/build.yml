@@ -16,7 +16,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  PHILIVE_VERSION: 0.3.1-ci
+  PHILIVE_VERSION: 0.4.0-ci
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
+  CARGO_PROFILE_RELEASE_LTO: "fat"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
 
 jobs:
   bili-relay:
@@ -102,13 +105,14 @@ jobs:
           key: win-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLC, PLS, PLR, PLD, PLH, PLP (Windows ${{ matrix.arch }})
+      - name: Build PLC, PLS, PLR, PLD, PLH, PLP, PLU (Windows ${{ matrix.arch }})
         shell: pwsh
         run: |
           if (Test-Path "C:\Program Files\LLVM\bin") { $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH" }
           if (Get-Command choco -ErrorAction SilentlyContinue) { choco install -y nasm --no-progress | Out-Null; $env:PATH = "C:\Program Files\NASM;$env:PATH" }
           .\scripts\build-win-server.ps1 -Version "$env:PHILIVE_VERSION" -Arch "${{ matrix.arch }}"
           .\scripts\build-win-client.ps1 -Version "$env:PHILIVE_VERSION" -Arch "${{ matrix.arch }}"
+          .\scripts\build-win-unified.ps1 -Version "$env:PHILIVE_VERSION" -Arch "${{ matrix.arch }}"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -121,6 +125,7 @@ jobs:
             release/PLD-${{ env.PHILIVE_VERSION }}-windows-${{ matrix.arch }}.exe
             release/PLH-${{ env.PHILIVE_VERSION }}-windows-${{ matrix.arch }}.exe
             release/PLP-${{ env.PHILIVE_VERSION }}-windows-${{ matrix.arch }}.exe
+            release/PLU-${{ env.PHILIVE_VERSION }}-windows-${{ matrix.arch }}.exe
           if-no-files-found: error
 
   linux:
@@ -179,7 +184,7 @@ jobs:
           key: linux-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLC, PLS, PLR, PLD, PLH, PLP (Linux ${{ matrix.arch }})
+      - name: Build PLC, PLS, PLR, PLD, PLH, PLP, PLU (Linux ${{ matrix.arch }})
         run: |
           set -euo pipefail
           if [ "${{ matrix.arch }}" = "x86" ]; then
@@ -196,13 +201,14 @@ jobs:
             export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
           fi
 
+          cargo build --release --target "${{ matrix.triple }}" -p philive-server
+          cargo build --release --target "${{ matrix.triple }}" -p philive-player
           cargo build --release --target "${{ matrix.triple }}" \
             -p philive-client \
-            -p philive-server \
             -p philive-renderer \
             -p philive-dashboard \
-            -p philive-hub \
-            -p philive-player
+            -p philive-hub
+          cargo build --release --target "${{ matrix.triple }}" -p philive-unified
 
           VER="${PHILIVE_VERSION}"
           ARCH="${{ matrix.arch }}"
@@ -214,6 +220,7 @@ jobs:
           cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-linux-${ARCH}"
           cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-linux-${ARCH}"
           cp "target/$TRIPLE/release/philive-player"    "release/PLP-${VER}-linux-${ARCH}"
+          cp "target/$TRIPLE/release/philive-unified"   "release/PLU-${VER}-linux-${ARCH}"
           chmod +x "release/"*"-linux-${ARCH}"
 
       - uses: actions/upload-artifact@v4
@@ -227,6 +234,7 @@ jobs:
             release/PLD-${{ env.PHILIVE_VERSION }}-linux-${{ matrix.arch }}
             release/PLH-${{ env.PHILIVE_VERSION }}-linux-${{ matrix.arch }}
             release/PLP-${{ env.PHILIVE_VERSION }}-linux-${{ matrix.arch }}
+            release/PLU-${{ env.PHILIVE_VERSION }}-linux-${{ matrix.arch }}
           if-no-files-found: error
 
   macos:
@@ -263,17 +271,18 @@ jobs:
           key: macos-${{ matrix.arch }}
           save-if: true
 
-      - name: Build PLS, PLR, PLD, PLH, PLP (macOS ${{ matrix.arch }})
+      - name: Build PLS, PLR, PLD, PLH, PLP, PLU (macOS ${{ matrix.arch }}, no Client)
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_macos }}
         run: |
           set -euo pipefail
+          cargo build --release --target "${{ matrix.triple }}" -p philive-server
+          cargo build --release --target "${{ matrix.triple }}" -p philive-player
           cargo build --release --target "${{ matrix.triple }}" \
-            -p philive-server \
             -p philive-renderer \
             -p philive-dashboard \
-            -p philive-hub \
-            -p philive-player
+            -p philive-hub
+          cargo build --release --target "${{ matrix.triple }}" -p philive-unified
 
           VER="${PHILIVE_VERSION}"
           ARCH="${{ matrix.arch }}"
@@ -284,6 +293,7 @@ jobs:
           cp "target/$TRIPLE/release/philive-dashboard" "release/PLD-${VER}-macos-${ARCH}"
           cp "target/$TRIPLE/release/philive-hub"       "release/PLH-${VER}-macos-${ARCH}"
           cp "target/$TRIPLE/release/philive-player"    "release/PLP-${VER}-macos-${ARCH}"
+          cp "target/$TRIPLE/release/philive-unified"   "release/PLU-${VER}-macos-${ARCH}"
           chmod +x "release/"*"-macos-${ARCH}"
 
       - uses: actions/upload-artifact@v4
@@ -296,6 +306,7 @@ jobs:
             release/PLD-${{ env.PHILIVE_VERSION }}-macos-${{ matrix.arch }}
             release/PLH-${{ env.PHILIVE_VERSION }}-macos-${{ matrix.arch }}
             release/PLP-${{ env.PHILIVE_VERSION }}-macos-${{ matrix.arch }}
+            release/PLU-${{ env.PHILIVE_VERSION }}-macos-${{ matrix.arch }}
           if-no-files-found: error
 
   android:
@@ -569,7 +580,7 @@ jobs:
             cargo install ohrs --locked
           fi
 
-      - name: Build & Package 5 HarmonyOS HAPs
+      - name: Build & Package 6 HarmonyOS HAPs
         env:
           VERSION: ${{ env.PHILIVE_VERSION }}
           DEVECO_SDK_HOME: ${{ env.HOS_SDK_HOME }}

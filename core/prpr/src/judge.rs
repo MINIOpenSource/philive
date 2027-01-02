@@ -159,7 +159,6 @@ pub enum Judgement {
     Miss,
 }
 
-#[cfg(not(closed))]
 #[derive(Default)]
 pub(crate) struct JudgeInner {
     diffs: Vec<f64>,
@@ -174,7 +173,6 @@ pub(crate) struct JudgeInner {
     challenge_mode: bool,
 }
 
-#[cfg(not(closed))]
 impl JudgeInner {
     pub fn new(num_of_notes: u32) -> Self {
         Self {
@@ -303,12 +301,6 @@ impl JudgeInner {
     }
 }
 
-#[rustfmt::skip]
-#[cfg(closed)]
-pub mod inner;
-#[cfg(closed)]
-use inner::*;
-
 type Judgements = Vec<(f64, u32, u32, Result<Judgement, bool>)>;
 
 pub struct EnhancedFlickState {
@@ -382,10 +374,7 @@ impl Judge {
     }
 
     pub fn set_challenge_mode(&mut self, challenge: bool) {
-        #[cfg(not(closed))]
         self.inner.set_challenge_mode(challenge);
-        #[cfg(closed)]
-        let _ = challenge;
     }
 
     pub fn reset(&mut self) {

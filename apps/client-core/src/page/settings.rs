@@ -12,7 +12,6 @@ use crate::{
 use anyhow::{anyhow, Result};
 use bytesize::ByteSize;
 use macroquad::prelude::*;
-use once_cell::sync::Lazy;
 use prpr::{
     core::BOLD_FONT,
     ext::{poll_future, semi_white, LocalTask, RectExt, SafeTexture},
@@ -22,7 +21,6 @@ use prpr::{
     ui::{DRectButton, Scroll, Slider, Ui, PREFER_REDUCED_MOTION, UI_SFX_VOLUME},
 };
 use prpr_l10n::{LanguageIdentifier, LANG_IDENTS, LANG_NAMES};
-use serde::Deserialize;
 use std::{
     borrow::Cow,
     fs, io,
@@ -33,109 +31,11 @@ use std::{
 const ITEM_HEIGHT: f32 = 0.15;
 const INTERACT_WIDTH: f32 = 0.26;
 
-struct NameList(String);
-impl<'de> Deserialize<'de> for NameList {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let s = Vec::<String>::deserialize(deserializer)?;
-        Ok(Self(s.join(", ")))
-    }
-}
-
-#[derive(Deserialize)]
-struct LocalizationListRaw {
-    #[serde(rename = "en-US")]
-    en_us: NameList,
-    #[serde(rename = "fr-FR")]
-    fr_fr: NameList,
-    #[serde(rename = "de-DE")]
-    de_de: NameList,
-    #[serde(rename = "id-ID")]
-    id_id: NameList,
-    #[serde(rename = "ja-JP")]
-    ja_jp: NameList,
-    #[serde(rename = "ko-KR")]
-    ko_kr: NameList,
-    #[serde(rename = "pl-PL")]
-    pl_pl: NameList,
-    #[serde(rename = "pt-BR")]
-    pt_br: NameList,
-    #[serde(rename = "ru-RU")]
-    ru_ru: NameList,
-    #[serde(rename = "th-TH")]
-    th_th: NameList,
-    #[serde(rename = "zh-TW")]
-    zh_tw: NameList,
-    #[serde(rename = "tr-TR")]
-    tr_tr: NameList,
-    #[serde(rename = "vi-VN")]
-    vi_vn: NameList,
-}
-
-struct LocalizationList(String);
-impl<'de> Deserialize<'de> for LocalizationList {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = LocalizationListRaw::deserialize(deserializer)?;
-        Ok(Self(format!(
-            "\
-English (en-US)\n{}\n
-French (fr-FR)\n{}\n
-German (de-DE)\n{}\n
-Indonesian (id-ID)\n{}\n
-Japanese (ja-JP)\n{}\n
-Korean (ko-KR)\n{}\n
-Polish (pl-PL)\n{}\n
-Portuguese (pt-BR)\n{}\n
-Russian (ru-RU)\n{}\n
-Thai (th-TH)\n{}\n
-Traditional Chinese (zh-TW)\n{}\n
-Turkish (tr-TR)\n{}\n
-Vietnamese (vi-VN)\n{}",
-            raw.en_us.0,
-            raw.fr_fr.0,
-            raw.de_de.0,
-            raw.id_id.0,
-            raw.ja_jp.0,
-            raw.ko_kr.0,
-            raw.pl_pl.0,
-            raw.pt_br.0,
-            raw.ru_ru.0,
-            raw.th_th.0,
-            raw.zh_tw.0,
-            raw.tr_tr.0,
-            raw.vi_vn.0
-        )))
-    }
-}
-
-#[derive(Deserialize)]
-struct StaffList {
-    development: NameList,
-    operations: NameList,
-    documentation: NameList,
-    art: NameList,
-    music: NameList,
-    audio: NameList,
-    community: NameList,
-    localization: LocalizationList,
-}
-
-static STAFF_LIST: Lazy<StaffList> = Lazy::new(|| {
-    let data = include_str!("../../staff.yml");
-    serde_yaml::from_str(data).unwrap()
-});
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingListType {
     General,
     Audio,
     Chart,
-    Judge,
     Debug,
     About,
 }
@@ -144,7 +44,6 @@ pub struct SettingsPage {
     list_general: GeneralList,
     list_audio: AudioList,
     list_chart: ChartList,
-    list_judge: JudgeList,
     list_debug: DebugList,
 
     tabs: Tabs<SettingListType>,
@@ -163,17 +62,15 @@ impl SettingsPage {
             list_general: GeneralList::new(icon_lang),
             list_audio: AudioList::new(),
             list_chart: ChartList::new(),
-            list_judge: JudgeList::new(),
             list_debug: DebugList::new(),
 
             tabs: Tabs::new([
                 (SettingListType::General, || tl!("general")),
                 (SettingListType::Audio, || tl!("audio")),
                 (SettingListType::Chart, || tl!("chart")),
-                (SettingListType::Judge, || Cow::Borrowed("判定")),
                 (SettingListType::Debug, || tl!("debug")),
                 (SettingListType::About, || tl!("about")),
-            ] as [(SettingListType, TitleFn); 6]),
+            ] as [(SettingListType, TitleFn); 5]),
 
             scroll: Scroll::new(),
             save_time: f32::INFINITY,
@@ -205,7 +102,6 @@ impl Page for SettingsPage {
             SettingListType::General => self.list_general.top_touch(touch, t),
             SettingListType::Audio => self.list_audio.top_touch(touch, t),
             SettingListType::Chart => self.list_chart.top_touch(touch, t),
-            SettingListType::Judge => self.list_judge.top_touch(touch, t),
             SettingListType::Debug => self.list_debug.top_touch(touch, t),
             SettingListType::About => false,
         } {
@@ -223,7 +119,6 @@ impl Page for SettingsPage {
             SettingListType::General => self.list_general.touch(touch, t)?,
             SettingListType::Audio => self.list_audio.touch(touch, t)?,
             SettingListType::Chart => self.list_chart.touch(touch, t)?,
-            SettingListType::Judge => self.list_judge.touch(touch, t)?,
             SettingListType::Debug => self.list_debug.touch(touch, t)?,
             SettingListType::About => None,
         } {
@@ -243,7 +138,6 @@ impl Page for SettingsPage {
             SettingListType::General => self.list_general.update(t)?,
             SettingListType::Audio => self.list_audio.update(t)?,
             SettingListType::Chart => self.list_chart.update(t)?,
-            SettingListType::Judge => self.list_judge.update(t)?,
             SettingListType::Debug => false,
             SettingListType::About => false,
         };
@@ -274,7 +168,6 @@ impl Page for SettingsPage {
                         SettingListType::General => self.list_general.render(ui, r, t),
                         SettingListType::Audio => self.list_audio.render(ui, r, t),
                         SettingListType::Chart => self.list_chart.render(ui, r, t),
-                        SettingListType::Judge => self.list_judge.render(ui, r, t),
                         SettingListType::Debug => self.list_debug.render(ui, r, t),
                         SettingListType::About => render_about(ui, r, &self.icon),
                     });
@@ -318,19 +211,9 @@ fn render_about(ui: &mut Ui, mut r: Rect, icon: &SafeTexture) -> (f32, f32) {
     let ir = Rect::new(ct.x - s, r.y + 0.05, s * 2., s * 2.);
     ui.fill_path(&ir.rounded(0.02), (**icon, ir));
 
-    let staff = &*STAFF_LIST;
     let text = tl!(
         "about-content",
-        "version" => env!("VERSION_STRING"),
-
-        "development" => &staff.development.0,
-        "operations" => &staff.operations.0,
-        "documentation" => &staff.documentation.0,
-        "art" => &staff.art.0,
-        "music" => &staff.music.0,
-        "audio" => &staff.audio.0,
-        "community" => &staff.community.0,
-        "localization" => &staff.localization.0
+        "version" => env!("VERSION_STRING")
     );
     let (first, text) = text.split_once('\n').unwrap();
     let tr = ui
@@ -342,7 +225,8 @@ fn render_about(ui: &mut Ui, mut r: Rect, icon: &SafeTexture) -> (f32, f32) {
 
     let r = ui
         .text(text.trim())
-        .pos(r.x, tr.bottom() + 0.06)
+        .pos(ct.x, tr.bottom() + 0.06)
+        .anchor(0.5, 0.)
         .size(0.55)
         .multiline()
         .max_width(r.w)
@@ -592,62 +476,6 @@ impl GeneralList {
     }
 }
 
-struct JudgeList {
-    mode_btn: ChooseButton,
-}
-
-impl JudgeList {
-    pub fn new() -> Self {
-        let selected = match get_data().config.judge_mode {
-            prpr::config::JudgeMode::Default => 0,
-            prpr::config::JudgeMode::Enhanced => 1,
-            prpr::config::JudgeMode::Challenge => 2,
-        };
-        Self {
-            mode_btn: ChooseButton::new()
-                .with_options(vec!["默认".to_string(), "增强判定".to_string(), "课题模式".to_string()])
-                .with_selected(selected),
-        }
-    }
-
-    pub fn top_touch(&mut self, touch: &Touch, t: f32) -> bool {
-        self.mode_btn.top_touch(touch, t)
-    }
-
-    pub fn touch(&mut self, touch: &Touch, t: f32) -> Result<Option<bool>> {
-        if self.mode_btn.touch(touch, t) {
-            return Ok(Some(false));
-        }
-        Ok(None)
-    }
-
-    pub fn update(&mut self, t: f32) -> Result<bool> {
-        self.mode_btn.update(t);
-        if self.mode_btn.changed() {
-            let mode = match self.mode_btn.selected() {
-                1 => prpr::config::JudgeMode::Enhanced,
-                2 => prpr::config::JudgeMode::Challenge,
-                _ => prpr::config::JudgeMode::Default,
-            };
-            get_data_mut().config.judge_mode = mode;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    pub fn render(&mut self, ui: &mut Ui, r: Rect, t: f32) -> (f32, f32) {
-        let w = r.w;
-        let mut h = 0.;
-        let rr = right_rect(w);
-        render_title(ui, "判定模式", None);
-        self.mode_btn.render(ui, rr, t);
-        ui.dy(ITEM_HEIGHT);
-        h += ITEM_HEIGHT;
-        self.mode_btn.render_top(ui, t, 1.);
-        (w, h)
-    }
-}
-
 struct AudioList {
     adjust_btn: DRectButton,
     music_slider: Slider,
@@ -802,6 +630,8 @@ impl AudioList {
 }
 
 struct ChartList {
+    judge_mode_btn: ChooseButton,
+    judge_locale_gen: u8,
     show_acc_btn: DRectButton,
     ap_fc_indicator_btn: DRectButton,
     show_avg_fps_btn: DRectButton,
@@ -814,8 +644,25 @@ struct ChartList {
 }
 
 impl ChartList {
+    fn judge_mode_options() -> Vec<String> {
+        vec![
+            tl!("judge-mode-default").into_owned(),
+            tl!("judge-mode-enhanced").into_owned(),
+            tl!("judge-mode-challenge").into_owned(),
+        ]
+    }
+
     pub fn new() -> Self {
+        let selected = match get_data().config.judge_mode {
+            prpr::config::JudgeMode::Default => 0,
+            prpr::config::JudgeMode::Enhanced => 1,
+            prpr::config::JudgeMode::Challenge => 2,
+        };
         Self {
+            judge_mode_btn: ChooseButton::new()
+                .with_options(Self::judge_mode_options())
+                .with_selected(selected),
+            judge_locale_gen: prpr_l10n::GENERATION.load(Ordering::Relaxed),
             show_acc_btn: DRectButton::new(),
             ap_fc_indicator_btn: DRectButton::new(),
             show_avg_fps_btn: DRectButton::new(),
@@ -828,11 +675,14 @@ impl ChartList {
         }
     }
 
-    pub fn top_touch(&mut self, _touch: &Touch, _t: f32) -> bool {
-        false
+    pub fn top_touch(&mut self, touch: &Touch, t: f32) -> bool {
+        self.judge_mode_btn.top_touch(touch, t)
     }
 
     pub fn touch(&mut self, touch: &Touch, t: f32) -> Result<Option<bool>> {
+        if self.judge_mode_btn.touch(touch, t) {
+            return Ok(Some(false));
+        }
         let data = get_data_mut();
         let config = &mut data.config;
         if self.show_acc_btn.touch(touch, t) {
@@ -872,7 +722,22 @@ impl ChartList {
         Ok(None)
     }
 
-    pub fn update(&mut self, _t: f32) -> Result<bool> {
+    pub fn update(&mut self, t: f32) -> Result<bool> {
+        let cur_gen = prpr_l10n::GENERATION.load(Ordering::Relaxed);
+        if cur_gen != self.judge_locale_gen {
+            self.judge_locale_gen = cur_gen;
+            self.judge_mode_btn.set_options(Self::judge_mode_options());
+        }
+        self.judge_mode_btn.update(t);
+        if self.judge_mode_btn.changed() {
+            let mode = match self.judge_mode_btn.selected() {
+                1 => prpr::config::JudgeMode::Enhanced,
+                2 => prpr::config::JudgeMode::Challenge,
+                _ => prpr::config::JudgeMode::Default,
+            };
+            get_data_mut().config.judge_mode = mode;
+            return Ok(true);
+        }
         Ok(false)
     }
 
@@ -890,6 +755,10 @@ impl ChartList {
 
         let data = get_data();
         let config = &data.config;
+        item! {
+            render_title(ui, tl!("item-judge-mode"), None);
+            self.judge_mode_btn.render(ui, rr, t);
+        }
         item! {
             render_title(ui, tl!("item-show-acc"), None);
             render_switch(ui, rr, t, &mut self.show_acc_btn, config.show_acc);
@@ -926,6 +795,7 @@ impl ChartList {
             render_title(ui, tl!("item-note-size"), None);
             self.size_slider.render(ui, rr, t, config.note_scale, format!("{:.3}", config.note_scale));
         }
+        self.judge_mode_btn.render_top(ui, t, 1.);
         (w, h)
     }
 }

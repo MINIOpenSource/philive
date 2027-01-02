@@ -1,0 +1,284 @@
+//! Isolated PhiLive Hub (PLH) runtime — Monolithic Studio Hub + Spout2 Broadcast + Dashboard UI.
+
+use anyhow::Result;
+use macroquad::prelude::*;
+use prpr::{
+    build_conf,
+    dashboard::PhiLiveDashboard,
+    log,
+    mirror::{ensure_started, get_local_lan_ip, set_studio_node_role, StudioNodeRole},
+    scene::show_error,
+    spout_out::{BroadcastCompositor, RenderProfile},
+    studio_bus::{
+        execute_studio_command_locally, start_studio_host_bus, StudioCommand, STUDIO_BUS_PORT,
+    },
+    studio_ui::boot_studio_with_splash,
+    time::TimeManager,
+    ui::cleanup_audio,
+    Main,
+};
+use std::collections::VecDeque;
+use tracing::{error, info};
+
+struct PlhCli {
+    studio_port: u16,
+    tournament: bool,
+    auth_secret: Option<String>,
+    auth_token: Option<String>,
+    require_auth: bool,
+}
+
+fn parse_cli(args: &[String]) -> PlhCli {
+    let mut i = 0;
+    let mut studio_port = STUDIO_BUS_PORT;
+    let mut tournament = false;
+    let mut auth_secret: Option<String> = None;
+    let mut auth_token: Option<String> = None;
+    let mut require_auth = false;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "--studio-port" | "--port" if i + 1 < args.len() => {
+                if let Ok(p) = args[i + 1].parse::<u16>() {
+                    if p > 0 {
+                        studio_port = p;
+                    }
+                }
+                i += 2;
+            }
+            "--tournament" => {
+                tournament = true;
+                i += 1;
+            }
+            "--auth-secret" if i + 1 < args.len() => {
+                auth_secret = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--auth-token" | "--token" if i + 1 < args.len() => {
+                auth_token = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--require-auth" => {
+                require_auth = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    PlhCli {
+        studio_port,
+        tournament,
+        auth_secret,
+        auth_token,
+        require_auth,
+    }
+}
+
+fn build_plh_window_conf() -> Conf {
+    let mut conf = build_conf();
+    conf.window_title = "PhiLive Hub".to_owned();
+    conf.window_width = 1520;
+    conf.window_height = 940;
+    conf.window_resizable = true;
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    miniquad::native::custom_chrome::enable(true);
+    conf.icon = Some(miniquad::conf::Icon {
+        small: *crate::ICON_SMALL,
+        medium: *crate::ICON_MEDIUM,
+        big: *crate::ICON_BIG,
+    });
+    #[cfg(target_os = "windows")]
+    prpr::track_window::set_window_icon(crate::ICON_MEDIUM, 32, 32);
+    conf
+}
+
+async fn run_plh(cli: PlhCli) -> Result<()> {
+    let (mut painter, mut splash) = boot_studio_with_splash(
+        "PhiLive Hub",
+        "PLH",
+        crate::SPLASH_ICON_64,
+        crate::EMBEDDED_ASSETS_ZST,
+    )
+    .await?;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+
+    let app_dir = prpr::embedded_assets::desktop_app_dir("hub");
+    log::register_with_dir(app_dir.join("logs"));
+    prpr::auth::init_server_auth(
+        &app_dir,
+        cli.auth_secret,
+        cli.auth_token,
+        cli.require_auth,
+    );
+    once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
+
+    splash.render_frame(Some(&mut painter), 0.90, "正在启动广播与导播服务...");
+    next_frame().await;
+
+    set_studio_node_role(StudioNodeRole::Monolithic);
+    ensure_started();
+    if cli.tournament {
+        execute_studio_command_locally(StudioCommand::SetTournamentMode(true));
+    }
+    prpr::weblive::set_lan_ip(get_local_lan_ip());
+    prpr::weblive::start_server();
+    let _ = start_studio_host_bus(cli.studio_port, true);
+
+    let initial_scene: Box<dyn prpr::scene::Scene> =
+        Box::new(prpr::mirror::MirrorHostScene::new());
+
+    let profile = RenderProfile::Broadcast2xSsaa;
+    let ssaa_rt: std::rc::Rc<std::cell::RefCell<Option<(u32, u32, RenderTarget)>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let mut main = {
+        let rt_clone = std::rc::Rc::clone(&ssaa_rt);
+        Main::new(initial_scene, TimeManager::default(), move || {
+            let (plg_rw, plg_rh) = prpr::spout_out::get_broadcast_layout().plg_render_size(profile);
+            let mut guard = rt_clone.borrow_mut();
+            let need_new = guard
+                .as_ref()
+                .map(|(w, h, _)| *w != plg_rw || *h != plg_rh)
+                .unwrap_or(true);
+            if need_new {
+                let rt = render_target(plg_rw, plg_rh);
+                rt.texture.set_filter(FilterMode::Linear);
+                *guard = Some((plg_rw, plg_rh, rt));
+            }
+            guard.as_ref().map(|(_, _, rt)| rt.clone())
+        })
+        .await?
+    };
+
+    let mut compositor = BroadcastCompositor::with_profile(profile);
+    let mut last_tick: u64 = 0;
+    let mut dashboard = PhiLiveDashboard::new();
+
+    let tm = TimeManager::default();
+    let mut fps_time = -1;
+    const FPS_BUF_SIZE: usize = 60;
+    let mut fps_times = VecDeque::<f32>::with_capacity(FPS_BUF_SIZE);
+    let mut last_frame_start = f32::NAN;
+    let mut fps_time_sum = 0.0f32;
+    let mut is_fullscreen = false;
+
+    'app: loop {
+        if is_key_pressed(KeyCode::F11)
+            || (is_key_pressed(KeyCode::Enter)
+                && (is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt)))
+        {
+            is_fullscreen = !is_fullscreen;
+            set_fullscreen(is_fullscreen);
+        }
+        if is_key_pressed(KeyCode::F8) {
+            prpr::mirror::toggle_tap_window_hotkey();
+        }
+        if is_key_pressed(KeyCode::F9) {
+            prpr::mirror::toggle_main_stream_hotkey();
+        }
+        if is_key_pressed(KeyCode::F10) {
+            prpr::mirror::toggle_tap_stream_hotkey();
+        }
+
+        let frame_start = tm.real_time();
+        if !last_frame_start.is_nan() {
+            if fps_times.len() == FPS_BUF_SIZE {
+                fps_time_sum -= fps_times.pop_front().unwrap();
+            }
+            let frame_time = frame_start as f32 - last_frame_start;
+            fps_times.push_back(frame_time);
+            fps_time_sum += frame_time;
+        }
+        last_frame_start = frame_start as f32;
+        let live_fps_display = if fps_times.is_empty() || fps_time_sum <= 1e-6 {
+            60u32
+        } else {
+            (fps_times.len() as f32 / fps_time_sum).round().clamp(1.0, 999.0) as u32
+        };
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            main.update()?;
+            let due = prpr::spout_out::take_spout_60fps_tick(&mut last_tick);
+            if due {
+                let (plg_rw, plg_rh) = prpr::spout_out::get_broadcast_layout().plg_render_size(profile);
+                let rt = {
+                    let mut guard = ssaa_rt.borrow_mut();
+                    let need_new = guard
+                        .as_ref()
+                        .map(|(w, h, _)| *w != plg_rw || *h != plg_rh)
+                        .unwrap_or(true);
+                    if need_new {
+                        let new_rt = render_target(plg_rw, plg_rh);
+                        new_rt.texture.set_filter(FilterMode::Linear);
+                        *guard = Some((plg_rw, plg_rh, new_rt));
+                    }
+                    guard.as_ref().unwrap().2.clone()
+                };
+                prpr::ui::set_global_ui_render_target(Some(rt));
+                main.viewport = Some((0, 0, plg_rw as i32, plg_rh as i32));
+                main.render(&mut painter)?;
+                prpr::ui::set_global_ui_render_target(None);
+            }
+            if let Some((_, _, rt)) = ssaa_rt.borrow().as_ref() {
+                let comp_tex = if due {
+                    compositor.composite_and_publish(rt.texture)
+                } else {
+                    compositor.preview_texture().unwrap_or(rt.texture)
+                };
+                dashboard.render(&mut painter, comp_tex, live_fps_display);
+            }
+            prpr::ext::flush_pending_texture_deletions();
+            Ok(())
+        }));
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                error!("uncaught error: {err:?}");
+                show_error(err);
+            }
+            Err(_) => {
+                error!("PLH main loop panicked");
+                break 'app;
+            }
+        }
+        if main.should_exit() {
+            break 'app;
+        }
+
+        let t = tm.real_time();
+        let fps_now = t as i32;
+        if fps_now != fps_time {
+            fps_time = fps_now;
+            if fps_times.len() == FPS_BUF_SIZE && !prpr::rephi::is_offline_rendering() {
+                let actual_fps = 1.0 / (fps_time_sum / FPS_BUF_SIZE as f32);
+                let current_fps = 1.0 / (t - frame_start);
+                info!("FPS {} (capped at {})", current_fps as u32, actual_fps as u32);
+            }
+        }
+        next_frame().await;
+    }
+    Ok(())
+}
+
+pub fn launch(args: &[String]) {
+    let cli = parse_cli(args);
+    macroquad::Window::from_config(build_plh_window_conf(), async move {
+        if let Err(err) = run_plh(cli).await {
+            error!(?err, "PLH fatal error");
+        }
+    });
+    prpr::bili_open::shutdown_blocking();
+    cleanup_audio();
+}

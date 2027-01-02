@@ -3,7 +3,7 @@ prpr_l10n::tl_file!("chart_info");
 use super::Ui;
 use crate::{
     core::BOLD_FONT,
-    ext::{open_url, parse_time},
+    ext::parse_time,
     info::ChartInfo,
     scene::show_message,
     ui::InputParams,
@@ -310,12 +310,6 @@ pub fn render_chart_info(ui: &mut Ui, edit: &mut ChartInfoEdit, width: f32) -> (
                 length: len,
             },
         );
-        dy!(r.h + s);
-
-        let ir = Rect::new(0., r.y, r.right(), r.h);
-        if ui.button("collab", ir, tl!("how-to-add-collaborator").to_string()) {
-            open_url("https://teamflos.github.io/phira-docs/chart-management/collaborator.html").ok();
-        }
         dy!(r.h + s);
 
         ui.dx(-0.02);

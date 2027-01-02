@@ -250,6 +250,11 @@ impl ChooseButton {
     }
 
     #[inline]
+    pub fn set_options(&mut self, options: Vec<String>) {
+        self.popup.set_options(options);
+    }
+
+    #[inline]
     pub fn with_selected(mut self, selected: usize) -> Self {
         self.popup.selected = selected;
         self

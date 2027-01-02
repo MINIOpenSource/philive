@@ -524,8 +524,15 @@ pub fn unzip_into<R: std::io::Read + std::io::Seek>(reader: R, dir: &crate::dir:
     };
     let _span = info_span!("unzip").entered();
     debug!("root is {root}");
+    const MAX_ZIP_ENTRIES: usize = 4096;
+    const MAX_ZIP_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+    const MAX_ZIP_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+    if zip.len() > MAX_ZIP_ENTRIES {
+        anyhow::bail!("zip archive exceeds maximum entry count ({MAX_ZIP_ENTRIES})");
+    }
+    let mut total_bytes: u64 = 0;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
+        let entry = zip.by_index(i)?;
         let path = entry.enclosed_name().ok_or_else(|| anyhow!("invalid zip"))?;
         let path = path.display().to_string();
         debug!("entry: {path}");
@@ -544,7 +551,15 @@ pub fn unzip_into<R: std::io::Read + std::io::Seek>(reader: R, dir: &crate::dir:
                 }
                 debug!("create {}", after);
                 let mut file = dir.create(after)?;
-                std::io::copy(&mut entry, &mut file)?;
+                let mut limited = std::io::Read::take(entry, MAX_ZIP_ENTRY_BYTES + 1);
+                let written = std::io::copy(&mut limited, &mut file)?;
+                if written > MAX_ZIP_ENTRY_BYTES {
+                    anyhow::bail!("zip entry exceeds maximum allowed size");
+                }
+                total_bytes = total_bytes.saturating_add(written);
+                if total_bytes > MAX_ZIP_TOTAL_BYTES {
+                    anyhow::bail!("zip archive exceeds maximum total uncompressed size");
+                }
             }
         }
     }
@@ -574,6 +589,11 @@ pub fn parse_time(s: &str) -> Option<f64> {
 }
 
 pub fn open_url(url: &str) -> Result<()> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        anyhow::bail!("refusing to open non-http(s) url");
+    }
+    let url = trimmed;
     cfg_if::cfg_if! {
         if #[cfg(target_os = "android")] {
             unsafe {
@@ -602,7 +622,12 @@ pub fn open_url(url: &str) -> Result<()> {
                 UIApplication::sharedApplication(mtm).openURL_options_completionHandler(&url, &NSDictionary::new(), None);
             }
         } else if #[cfg(target_env = "ohos")] {
-            miniquad::native::call_request_callback(format!("{{\"action\":\"openurl\",\"payload\":\"{}\"}}", url));
+            let payload = serde_json::json!({
+                "action": "openurl",
+                "payload": url,
+            })
+            .to_string();
+            miniquad::native::call_request_callback(payload);
         } else if #[cfg(target_arch = "wasm32")] {
             let _ = url;
         }

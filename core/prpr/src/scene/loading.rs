@@ -185,7 +185,12 @@ impl Scene for LoadingScene {
         let t = tm.now() as f32;
         cam.render_target = self.target;
         set_camera(&cam);
-        draw_background(*self.background);
+        let is_blind = crate::mirror::tablet_blind_chart();
+        if is_blind {
+            clear_background(Color::from_rgba(14, 16, 22, 255));
+        } else {
+            draw_background(*self.background);
+        }
 
         ui.alpha((t / FADE_IN_TIME).min(1.), |ui| {
             let dx = if t > self.finish_time {
@@ -207,27 +212,54 @@ impl Scene for LoadingScene {
             let bar_height = 0.16;
             let ir = Rect { h: r.h - bar_height, ..r };
 
-            let (main, sub) = Ui::main_sub_colors(self.use_black, 1.);
+            let (main, sub) = if is_blind {
+                (WHITE, Color::from_rgba(180, 192, 212, 235))
+            } else {
+                Ui::main_sub_colors(self.use_black, 1.)
+            };
 
             rounded_rect_shadow(ui, r, &config);
             clip_rounded_rect(ui, r, config.radius, |ui| {
-                ui.fill_rect(r, Color { a: 0.6, ..self.theme_color });
-                ui.fill_rect(ir, (*self.illustration, ir));
-                ui.fill_rect(ir, (semi_black(0.5), (ir.x, ir.bottom()), Color::default(), (ir.x, ir.y)));
+                if is_blind {
+                    ui.fill_rect(r, Color::from_rgba(24, 27, 36, 245));
+                    ui.fill_rect(ir, Color::from_rgba(16, 19, 28, 255));
+                    ui.text("初见谱")
+                        .pos(ir.center().x, ir.center().y - 0.04)
+                        .anchor(0.5, 0.5)
+                        .no_baseline()
+                        .size(1.05)
+                        .color(Color::from_rgba(255, 214, 120, 245))
+                        .draw_using(&BOLD_FONT);
+                    ui.text("SIGHTREAD · 曲目与封面已隐藏")
+                        .pos(ir.center().x, ir.center().y + 0.08)
+                        .anchor(0.5, 0.5)
+                        .no_baseline()
+                        .size(0.38)
+                        .color(Color::from_rgba(168, 182, 206, 220))
+                        .draw();
+                } else {
+                    ui.fill_rect(r, Color { a: 0.6, ..self.theme_color });
+                    ui.fill_rect(ir, (*self.illustration, ir));
+                    ui.fill_rect(ir, (semi_black(0.5), (ir.x, ir.bottom()), Color::default(), (ir.x, ir.y)));
+                }
             });
 
             let ct = ir.bottom() + bar_height / 2.;
             let lf = r.x + 0.04;
             let rt = r.x + r.w * 0.65;
             let mw = rt - lf - 0.02;
-            ui.text(&self.info.name)
+            let disp_name = if is_blind { "初见谱 (???)" } else { self.info.name.as_str() };
+            let disp_composer = if is_blind { "???" } else { self.info.composer.as_str() };
+            let disp_charter = if is_blind { "???" } else { self.charter.as_str() };
+            let disp_illustrator = if is_blind { "???" } else { self.info.illustrator.as_str() };
+            ui.text(disp_name)
                 .pos(lf, ct)
                 .anchor(0., 1.)
                 .size(0.7)
                 .color(main)
                 .max_width(mw)
                 .draw();
-            ui.text(&self.info.composer)
+            ui.text(disp_composer)
                 .pos(lf, ct + 0.012)
                 .anchor(0., 0.)
                 .size(0.4)
@@ -255,7 +287,7 @@ impl Scene for LoadingScene {
 
             let lf = lf + 0.12;
             let mw = r.right() - lf - 0.01;
-            ui.text(&self.charter)
+            ui.text(disp_charter)
                 .pos(lf, ct - dy)
                 .anchor(0., 0.5)
                 .no_baseline()
@@ -263,7 +295,7 @@ impl Scene for LoadingScene {
                 .color(main)
                 .max_width(mw)
                 .draw();
-            ui.text(&self.info.illustrator)
+            ui.text(disp_illustrator)
                 .pos(lf, ct + dy)
                 .anchor(0., 0.5)
                 .no_baseline()

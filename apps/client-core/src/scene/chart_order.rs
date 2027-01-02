@@ -9,7 +9,6 @@ pub enum ChartOrder {
     Default,
     Name,
     Difficulty,
-    Rating,
 }
 
 impl ChartOrder {
@@ -18,7 +17,6 @@ impl ChartOrder {
             Self::Default => tl!("time"),
             Self::Name => tl!("name"),
             Self::Difficulty => tl!("difficulty"),
-            Self::Rating => tl!("rating"),
         }
     }
 
@@ -36,7 +34,6 @@ impl ChartOrder {
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
             }
-            Self::Rating => {}
         }
     }
 }

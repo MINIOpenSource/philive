@@ -33,8 +33,13 @@ echo "[ffmpeg-min] Fetching FFmpeg $FFMPEG_COMMIT for $TARGET..."
 curl -fsSL --retry 4 "https://github.com/FFmpeg/FFmpeg/archive/${FFMPEG_COMMIT}.tar.gz" \
   | tar -xz -C "$SRC_DIR" --strip-components=1
 
+PREFIX_FLAG="$PREFIX_DIR"
+if command -v cygpath >/dev/null 2>&1; then
+  PREFIX_FLAG="$(cygpath -m "$PREFIX_DIR")"
+fi
+
 COMMON_FLAGS=(
-  --prefix="$PREFIX_DIR"
+  --prefix="$PREFIX_FLAG"
   --enable-static
   --disable-shared
   --enable-pic
@@ -70,13 +75,13 @@ PLATFORM_FLAGS=()
 
 case "$TARGET" in
   x86_64-pc-windows-msvc)
-    PLATFORM_FLAGS+=(--toolchain=msvc --target-os=win64 --arch=x86_64 --disable-x86asm --disable-inline-asm)
+    PLATFORM_FLAGS+=(--toolchain=msvc --target-os=win64 --arch=x86_64 --disable-x86asm --disable-inline-asm --extra-cflags="-MD")
     ;;
   i686-pc-windows-msvc)
-    PLATFORM_FLAGS+=(--toolchain=msvc --target-os=win32 --arch=x86_32 --disable-x86asm --disable-inline-asm)
+    PLATFORM_FLAGS+=(--toolchain=msvc --target-os=win32 --arch=x86_32 --disable-x86asm --disable-inline-asm --extra-cflags="-MD")
     ;;
   aarch64-pc-windows-msvc)
-    PLATFORM_FLAGS+=(--toolchain=msvc --enable-cross-compile --target-os=win64 --arch=aarch64 --disable-asm --disable-inline-asm)
+    PLATFORM_FLAGS+=(--toolchain=msvc --enable-cross-compile --target-os=win64 --arch=aarch64 --disable-asm --disable-inline-asm --extra-cflags="-MD")
     ;;
   x86_64-unknown-linux-gnu)
     PLATFORM_FLAGS+=(--target-os=linux --arch=x86_64 --cc=gcc --ar=ar --ranlib=ranlib --strip=strip --disable-x86asm)
@@ -182,15 +187,26 @@ case "$TARGET" in
     ;;
   aarch64-linux-android)
     NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK:?ANDROID_NDK_HOME required}}"
+    if command -v cygpath >/dev/null 2>&1; then NDK="$(cygpath -m "$NDK")"; fi
     HOST_TAG="linux-x86_64"
-    [ "$(uname -s)" = "Darwin" ] && HOST_TAG="darwin-x86_64"
+    case "$(uname -s)" in
+      Darwin) HOST_TAG="darwin-x86_64" ;;
+      MINGW*|MSYS*|CYGWIN*) HOST_TAG="windows-x86_64" ;;
+    esac
     TC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+    if [ "$HOST_TAG" = "windows-x86_64" ]; then
+      ANDROID_CC="$TC/bin/clang --target=aarch64-linux-android26"
+      ANDROID_CXX="$TC/bin/clang++ --target=aarch64-linux-android26"
+    else
+      ANDROID_CC="$TC/bin/aarch64-linux-android26-clang"
+      ANDROID_CXX="$TC/bin/aarch64-linux-android26-clang++"
+    fi
     PLATFORM_FLAGS+=(
       --enable-cross-compile
       --target-os=android
       --arch=aarch64
-      --cc="$TC/bin/aarch64-linux-android26-clang"
-      --cxx="$TC/bin/aarch64-linux-android26-clang++"
+      --cc="$ANDROID_CC"
+      --cxx="$ANDROID_CXX"
       --ar="$TC/bin/llvm-ar"
       --ranlib="$TC/bin/llvm-ranlib"
       --strip="$TC/bin/llvm-strip"
@@ -200,16 +216,27 @@ case "$TARGET" in
     ;;
   armv7-linux-androideabi)
     NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK:?ANDROID_NDK_HOME required}}"
+    if command -v cygpath >/dev/null 2>&1; then NDK="$(cygpath -m "$NDK")"; fi
     HOST_TAG="linux-x86_64"
-    [ "$(uname -s)" = "Darwin" ] && HOST_TAG="darwin-x86_64"
+    case "$(uname -s)" in
+      Darwin) HOST_TAG="darwin-x86_64" ;;
+      MINGW*|MSYS*|CYGWIN*) HOST_TAG="windows-x86_64" ;;
+    esac
     TC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+    if [ "$HOST_TAG" = "windows-x86_64" ]; then
+      ANDROID_CC="$TC/bin/clang --target=armv7a-linux-androideabi26"
+      ANDROID_CXX="$TC/bin/clang++ --target=armv7a-linux-androideabi26"
+    else
+      ANDROID_CC="$TC/bin/armv7a-linux-androideabi26-clang"
+      ANDROID_CXX="$TC/bin/armv7a-linux-androideabi26-clang++"
+    fi
     PLATFORM_FLAGS+=(
       --enable-cross-compile
       --target-os=android
       --arch=arm
       --cpu=armv7-a
-      --cc="$TC/bin/armv7a-linux-androideabi26-clang"
-      --cxx="$TC/bin/armv7a-linux-androideabi26-clang++"
+      --cc="$ANDROID_CC"
+      --cxx="$ANDROID_CXX"
       --ar="$TC/bin/llvm-ar"
       --ranlib="$TC/bin/llvm-ranlib"
       --strip="$TC/bin/llvm-strip"
@@ -221,6 +248,7 @@ case "$TARGET" in
     ;;
   aarch64-unknown-linux-ohos)
     OHOS_NATIVE="${OHOS_NDK_HOME:?OHOS_NDK_HOME required}/native"
+    if command -v cygpath >/dev/null 2>&1; then OHOS_NATIVE="$(cygpath -m "$OHOS_NATIVE")"; fi
     LLVM="$OHOS_NATIVE/llvm"
     SYSROOT="$OHOS_NATIVE/sysroot"
     PLATFORM_FLAGS+=(
@@ -242,10 +270,18 @@ case "$TARGET" in
     ;;
 esac
 
-cd "$BUILD_DIR"
-"$SRC_DIR/configure" "${COMMON_FLAGS[@]}" "${PLATFORM_FLAGS[@]}"
+if [[ "$(uname -s)" =~ ^(MINGW|MSYS|CYGWIN) ]] && ! command -v gcc >/dev/null 2>&1 && command -v clang >/dev/null 2>&1; then
+  PLATFORM_FLAGS+=(--host-cc="clang --target=x86_64-pc-windows-msvc")
+fi
+
+cd "$SRC_DIR"
+./configure "${COMMON_FLAGS[@]}" "${PLATFORM_FLAGS[@]}"
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
-make -j"$JOBS"
+if [[ "$TARGET" == *-windows-msvc ]]; then
+  make -j"$JOBS" CCDEP=: CXXDEP=: ASDEP=: HOSTCCDEP=:
+else
+  make -j"$JOBS"
+fi
 make install
 
 for lib in avcodec avformat avutil swresample swscale; do

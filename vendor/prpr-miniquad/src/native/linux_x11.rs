@@ -367,9 +367,102 @@ impl X11Display {
             }
         }
 
+        self.set_wm_class_and_pid(window, &conf.window_title);
         self.update_window_title(window, &conf.window_title);
+        if let Some(icon) = &conf.icon {
+            self.set_window_icon(window, icon);
+        }
 
         window
+    }
+
+    unsafe fn set_wm_class_and_pid(&mut self, window: Window, title: &str) {
+        const XA_CARDINAL: Atom = 6;
+        const XA_STRING: Atom = 31;
+        let instance: String = title
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let inst = if instance.is_empty() { "philive" } else { &instance };
+        let class = if title.is_empty() { "PhiLive" } else { title };
+        let mut wm_class = Vec::with_capacity(inst.len() + class.len() + 2);
+        wm_class.extend_from_slice(inst.as_bytes());
+        wm_class.push(0);
+        wm_class.extend_from_slice(class.as_bytes());
+        wm_class.push(0);
+        let wm_class_atom = (self.libx11.XInternAtom)(
+            self.display,
+            b"WM_CLASS\x00".as_ptr() as *const libc::c_char,
+            0,
+        );
+        if wm_class_atom != 0 {
+            (self.libx11.XChangeProperty)(
+                self.display,
+                window,
+                wm_class_atom,
+                XA_STRING,
+                8,
+                PropModeReplace,
+                wm_class.as_ptr(),
+                wm_class.len() as libc::c_int,
+            );
+        }
+        let pid_atom = (self.libx11.XInternAtom)(
+            self.display,
+            b"_NET_WM_PID\x00".as_ptr() as *const libc::c_char,
+            0,
+        );
+        if pid_atom != 0 {
+            let pid = std::process::id() as libc::c_ulong;
+            (self.libx11.XChangeProperty)(
+                self.display,
+                window,
+                pid_atom,
+                XA_CARDINAL,
+                32,
+                PropModeReplace,
+                &pid as *const libc::c_ulong as *const libc::c_uchar,
+                1,
+            );
+        }
+    }
+
+    unsafe fn set_window_icon(&mut self, window: Window, icon: &crate::conf::Icon) {
+        const XA_CARDINAL: Atom = 6;
+        let icon_atom = (self.libx11.XInternAtom)(
+            self.display,
+            b"_NET_WM_ICON\x00".as_ptr() as *const libc::c_char,
+            0,
+        );
+        if icon_atom == 0 {
+            return;
+        }
+        // Pack 64x64, 32x32, and 16x16 icons in EWMH _NET_WM_ICON format:
+        // [width, height, ARGB32...] as native c_ulong elements (format = 32).
+        let mut data: Vec<libc::c_ulong> = Vec::with_capacity((64 * 64 + 2) + (32 * 32 + 2) + (16 * 16 + 2));
+        for (dim, rgba) in [(64usize, &icon.big[..]), (32, &icon.medium[..]), (16, &icon.small[..])] {
+            data.push(dim as libc::c_ulong);
+            data.push(dim as libc::c_ulong);
+            for px in rgba.chunks_exact(4) {
+                let argb: u32 = ((px[3] as u32) << 24)
+                    | ((px[0] as u32) << 16)
+                    | ((px[1] as u32) << 8)
+                    | (px[2] as u32);
+                data.push(argb as libc::c_ulong);
+            }
+        }
+        (self.libx11.XChangeProperty)(
+            self.display,
+            window,
+            icon_atom,
+            XA_CARDINAL,
+            32,
+            PropModeReplace,
+            data.as_ptr() as *const libc::c_uchar,
+            data.len() as libc::c_int,
+        );
+        (self.libx11.XFlush)(self.display);
     }
 
     unsafe fn start_wm_drag(&mut self, x_root: libc::c_long, y_root: libc::c_long) {

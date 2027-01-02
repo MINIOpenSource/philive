@@ -45,6 +45,10 @@ item-preferred-sample-rate = Preferred Sample Rate
 preferred-sample-rate-default = System Default
 item-audio-buffer-size = Audio Buffer Size
 
+item-judge-mode = Judge Mode
+judge-mode-default = Default
+judge-mode-enhanced = Enhanced
+judge-mode-challenge = Challenge
 item-show-acc = Real-Time Accuracy
 item-show-avg-fps = Show AVG FPS
 item-show-avg-fps-sub = Display the average FPS on the results screen.
@@ -81,30 +85,3 @@ about-content =
   Derived from Phira (v0.8.3) under GPL-3.0.
 
   Not affiliated with Phira, Pigeon Games Co., Ltd., or Phigros.
-
-  Upstream Phira Staff List (sorted lexicographically)
-  Development
-  { $development }
-
-  Operations
-  { $operations }
-
-  Documentation
-  { $documentation }
-
-  Art
-  { $art }
-
-  Music
-  { $music }
-
-  Audio
-  { $audio }
-
-  Community Management
-  { $community }
-
-  Localization
-  { $localization }
-
-  And many more voluntary chart reviewers. For a full list please refer to https://phira.moe/staff .

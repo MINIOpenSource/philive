@@ -1,13 +1,13 @@
 prpr_l10n::tl_file!("charts_view");
 
 use crate::{
-    client::{Chart, ChartRef},
+    collection::ChartRef,
     dir, get_data, get_data_mut,
     icons::Icons,
     page::{ChartItem, Fader, CHOOSE_COVER, CHOSEN_COVER},
     popup::Popup,
     save_data,
-    scene::{render_release_to_refresh, SongScene},
+    scene::SongScene,
 };
 use anyhow::Result;
 use core::f32;
@@ -77,19 +77,6 @@ impl ChartDisplayItem {
             long_touch: LongTouchState::default(),
         }
     }
-
-    pub fn from_remote(chart: &Chart) -> Self {
-        Self::new(
-            Some(ChartItem::from_remote(chart)),
-            if chart.stable_request {
-                Some('+')
-            } else if !chart.reviewed {
-                Some('*')
-            } else {
-                None
-            },
-        )
-    }
 }
 
 struct TransitState {
@@ -118,10 +105,6 @@ pub struct ChartsView {
     pub row_num: u32,
     pub row_height: f32,
 
-    pub can_refresh: bool,
-
-    pub clicked_special: bool,
-
     pub allow_edit: bool,
     pub allow_multi_select: bool,
     editing_chart: Option<usize>,
@@ -149,10 +132,6 @@ impl ChartsView {
 
             row_num: 4,
             row_height: 0.3,
-
-            can_refresh: true,
-
-            clicked_special: false,
 
             allow_edit: false,
             allow_multi_select: true,
@@ -185,17 +164,9 @@ impl ChartsView {
         (start_line * self.row_num)..((end_line + 1) * self.row_num)
     }
 
-    pub fn clear(&mut self) {
-        self.charts = None;
-    }
-
     pub fn set(&mut self, t: f32, charts: Vec<ChartDisplayItem>) {
         self.charts = Some(charts);
         self.fader.sub(t);
-    }
-
-    pub fn reset_scroll(&mut self) {
-        self.scroll.y_scroller.reset();
     }
 
     pub fn transiting(&self) -> bool {
@@ -265,38 +236,21 @@ impl ChartsView {
                         }
                         if CHOOSE_COVER.load(Ordering::Relaxed) {
                             button_hit();
-                            CHOSEN_COVER.with(|it| {
-                                *it.borrow_mut() = Some(if let Some(id) = chart.info.id {
-                                    Ok(id)
-                                } else {
-                                    Err(chart.local_path.clone().unwrap())
+                            if let Some(local_path) = &chart.local_path {
+                                CHOSEN_COVER.with(|it| {
+                                    *it.borrow_mut() = Some(local_path.clone());
                                 });
-                            });
+                            }
                             continue;
                         }
 
                         button_hit_large();
-                        let download_path = chart.info.id.map(|it| format!("download/{it}"));
-                        let scene = SongScene::new(
-                            chart.clone(),
-                            if let Some(path) = &chart.local_path {
-                                Some(path.clone())
-                            } else {
-                                let path = download_path.clone().unwrap();
-                                if Path::new(&format!("{}/{path}", dir::charts()?)).exists() {
-                                    Some(path)
-                                } else {
-                                    None
-                                }
-                            },
-                            Arc::clone(&self.icons),
-                            self.rank_icons.clone(),
-                            chart
-                                .local_path
-                                .as_ref()
-                                .and_then(|path| get_data().charts.iter().find(|it| &it.local_path == path).map(|it| it.mods))
-                                .unwrap_or_default(),
-                        );
+                        let local_path = chart.local_path.clone();
+                        let mods = local_path
+                            .as_ref()
+                            .and_then(|path| get_data().charts.iter().find(|it| &it.local_path == path).map(|it| it.mods))
+                            .unwrap_or_default();
+                        let scene = SongScene::new(chart.clone(), local_path, Arc::clone(&self.icons), self.rank_icons.clone(), mods);
                         self.transit = Some(TransitState {
                             id: id as _,
                             rect: None,
@@ -330,7 +284,6 @@ impl ChartsView {
                     self.editing_chart = None;
                     self.edit_move_state = None;
                     button_hit_large();
-                    self.clicked_special = true;
                 }
             }
         }
@@ -356,8 +309,7 @@ impl ChartsView {
         self.charts.as_ref().is_some_and(|it| it.first().is_some_and(|item| item.chart.is_none()))
     }
 
-    pub fn update(&mut self, t: f32) -> Result<bool> {
-        let refreshed = self.can_refresh && self.scroll.y_scroller.pulled;
+    pub fn update(&mut self, t: f32) -> Result<()> {
         self.chart_menu.update(t);
         self.scroll.update(t);
         if self.allow_multi_select && self.multi_select.is_none() {
@@ -437,7 +389,7 @@ impl ChartsView {
             }
         }
 
-        Ok(refreshed)
+        Ok(())
     }
 
     pub fn render(&mut self, ui: &mut Ui, r: Rect, t: f32) {
@@ -456,12 +408,8 @@ impl ChartsView {
         ui.scope(|ui| {
             ui.dx(r.x);
             ui.dy(r.y);
-            let off = self.scroll.y_scroller.offset;
             self.scroll.size(content_size);
             self.scroll.render(ui, |ui| {
-                if self.can_refresh {
-                    render_release_to_refresh(ui, r.w / 2., off);
-                }
                 let cw = r.w / self.row_num as f32;
                 let ch = self.row_height;
                 let p = CHART_PADDING;

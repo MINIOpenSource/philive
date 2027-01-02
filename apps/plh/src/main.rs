@@ -40,23 +40,6 @@ fn parse_cli() -> PlhCli {
     let mut auth_token: Option<String> = None;
     let mut require_auth = false;
 
-    let mut render_path: Option<std::path::PathBuf> = None;
-    let mut width = 1920u32;
-    let mut height = 1080u32;
-    let mut fps = 60u32;
-    let mut output: Option<std::path::PathBuf> = None;
-    let mut show_touches = true;
-    let mut skip_pause = true;
-    let mut no_shader = false;
-    let mut disable_ap_fc = false;
-    let mut flip_x = false;
-    let mut fade_out = false;
-    let mut fade_in = false;
-    let mut nightcore = false;
-    let mut rainbow = false;
-    let mut hud = prpr::rephi::OfflineHudFlags::default();
-    let mut codec = prpr::rephi::VideoCodec::H265;
-
     while i < args.len() {
         match args[i].as_str() {
             "--studio-port" | "--port" if i + 1 < args.len() => {
@@ -83,131 +66,10 @@ fn parse_cli() -> PlhCli {
                 require_auth = true;
                 i += 1;
             }
-            "--render" if i + 1 < args.len() => {
-                render_path = Some(std::path::PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--width" if i + 1 < args.len() => {
-                if let Ok(v) = args[i + 1].parse() {
-                    width = v;
-                }
-                i += 2;
-            }
-            "--height" if i + 1 < args.len() => {
-                if let Ok(v) = args[i + 1].parse() {
-                    height = v;
-                }
-                i += 2;
-            }
-            "--fps" if i + 1 < args.len() => {
-                if let Ok(v) = args[i + 1].parse() {
-                    fps = v;
-                }
-                i += 2;
-            }
-            "--output" | "-o" if i + 1 < args.len() => {
-                output = Some(std::path::PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--no-touches" => {
-                show_touches = false;
-                i += 1;
-            }
-            "--keep-pause" => {
-                skip_pause = false;
-                i += 1;
-            }
-            "--no-shader" => {
-                no_shader = true;
-                i += 1;
-            }
-            "--no-ap-fc" => {
-                disable_ap_fc = true;
-                i += 1;
-            }
-            "--flip-x" => {
-                flip_x = true;
-                i += 1;
-            }
-            "--fade-out" => {
-                fade_out = true;
-                i += 1;
-            }
-            "--fade-in" => {
-                fade_in = true;
-                i += 1;
-            }
-            "--nightcore" => {
-                nightcore = true;
-                i += 1;
-            }
-            "--rainbow" => {
-                rainbow = true;
-                i += 1;
-            }
-            "--no-pause" => {
-                hud.show_pause = false;
-                i += 1;
-            }
-            "--no-score" => {
-                hud.show_score = false;
-                i += 1;
-            }
-            "--no-combo" => {
-                hud.show_combo = false;
-                i += 1;
-            }
-            "--no-acc" => {
-                hud.show_acc = false;
-                i += 1;
-            }
-            "--no-name" => {
-                hud.show_name = false;
-                i += 1;
-            }
-            "--no-level" => {
-                hud.show_level = false;
-                i += 1;
-            }
-            "--no-bar" => {
-                hud.show_progress_bar = false;
-                i += 1;
-            }
-            "--codec" if i + 1 < args.len() => {
-                codec = match args[i + 1].to_ascii_lowercase().as_str() {
-                    "av1" => prpr::rephi::VideoCodec::Av1,
-                    _ => prpr::rephi::VideoCodec::H265,
-                };
-                i += 2;
-            }
             _ => {
                 i += 1;
             }
         }
-    }
-
-    if let Some(rephi_path) = render_path {
-        let output_path = output.unwrap_or_else(|| rephi_path.with_extension("mp4"));
-        prpr::rephi::set_offline_render_config(prpr::rephi::OfflineRenderConfig {
-            rephi_path,
-            chart_override: None,
-            width,
-            height,
-            fps,
-            output_path,
-            show_touches,
-            skip_pause,
-            no_shader,
-            disable_ap_fc,
-            flip_x,
-            fade_out,
-            fade_in,
-            nightcore,
-            rainbow,
-            hud,
-            codec,
-            exit_on_finish: true,
-        });
     }
 
     PlhCli {
@@ -221,20 +83,16 @@ fn parse_cli() -> PlhCli {
 
 fn build_plh_window_conf() -> Conf {
     let mut conf = build_conf();
-    if !prpr::rephi::is_offline_rendering() {
-        conf.window_title = "PhiLive Hub".to_owned();
-        conf.window_width = 1520;
-        conf.window_height = 940;
-        conf.window_resizable = true;
-        #[cfg(any(
-            target_os = "windows",
-            target_os = "macos",
-            all(target_os = "linux", not(target_env = "ohos"))
-        ))]
-        miniquad::native::custom_chrome::enable(true);
-    } else {
-        conf.window_title = "PhiLive Offline Renderer".to_owned();
-    }
+    conf.window_title = "PhiLive Hub".to_owned();
+    conf.window_width = 1520;
+    conf.window_height = 940;
+    conf.window_resizable = true;
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    miniquad::native::custom_chrome::enable(true);
     conf.icon = Some(miniquad::conf::Icon {
         small: *include_bytes!("../../client-core/icon/small"),
         medium: *include_bytes!("../../client-core/icon/medium"),
@@ -269,59 +127,42 @@ async fn run_plh(cli: PlhCli) -> Result<()> {
     splash.render_frame(Some(&mut painter), 0.90, "正在启动广播与导播服务...");
     next_frame().await;
 
-    let is_offline = prpr::rephi::is_offline_rendering();
-    if !is_offline {
-        set_studio_node_role(StudioNodeRole::Monolithic);
-        ensure_started();
-        if cli.tournament {
-            execute_studio_command_locally(StudioCommand::SetTournamentMode(true));
-        }
-        prpr::weblive::set_lan_ip(get_local_lan_ip());
-        prpr::weblive::start_server();
-        let _ = start_studio_host_bus(cli.studio_port, true);
+    set_studio_node_role(StudioNodeRole::Monolithic);
+    ensure_started();
+    if cli.tournament {
+        execute_studio_command_locally(StudioCommand::SetTournamentMode(true));
     }
+    prpr::weblive::set_lan_ip(get_local_lan_ip());
+    prpr::weblive::start_server();
+    let _ = start_studio_host_bus(cli.studio_port, true);
 
     let initial_scene: Box<dyn prpr::scene::Scene> =
-        if let Some(render_cfg) = prpr::rephi::take_offline_render_config() {
-            Box::new(prpr::rephi::OfflineRenderScene::new(render_cfg))
-        } else {
-            Box::new(prpr::mirror::MirrorHostScene::new())
-        };
+        Box::new(prpr::mirror::MirrorHostScene::new());
 
     // Monolithic Hub: full 2x SSAA Spout2/Syphon broadcast canvas + integrated PLD workspace
     let profile = RenderProfile::Broadcast2xSsaa;
-    let (plg_rw, plg_rh) = profile.plg_render_size();
-
     let ssaa_rt: std::rc::Rc<std::cell::RefCell<Option<(u32, u32, RenderTarget)>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
     let mut main = {
         let rt_clone = std::rc::Rc::clone(&ssaa_rt);
         Main::new(initial_scene, TimeManager::default(), move || {
-            let (rw, rh) = if !prpr::rephi::is_offline_ui_active() {
-                (plg_rw, plg_rh)
-            } else {
-                (
-                    screen_width().round().max(1.0) as u32,
-                    screen_height().round().max(1.0) as u32,
-                )
-            };
+            let (plg_rw, plg_rh) = prpr::spout_out::get_broadcast_layout().plg_render_size(profile);
             let mut guard = rt_clone.borrow_mut();
-            let need_new = guard.as_ref().map(|(w, h, _)| *w != rw || *h != rh).unwrap_or(true);
+            let need_new = guard
+                .as_ref()
+                .map(|(w, h, _)| *w != plg_rw || *h != plg_rh)
+                .unwrap_or(true);
             if need_new {
-                let rt = render_target(rw, rh);
+                let rt = render_target(plg_rw, plg_rh);
                 rt.texture.set_filter(FilterMode::Linear);
-                *guard = Some((rw, rh, rt));
+                *guard = Some((plg_rw, plg_rh, rt));
             }
             guard.as_ref().map(|(_, _, rt)| rt.clone())
         })
         .await?
     };
 
-    let mut compositor = if !is_offline {
-        Some(BroadcastCompositor::with_profile(profile))
-    } else {
-        None
-    };
+    let mut compositor = BroadcastCompositor::with_profile(profile);
     let mut last_tick: u64 = 0;
     let mut dashboard = PhiLiveDashboard::new();
 
@@ -369,52 +210,34 @@ async fn run_plh(cli: PlhCli) -> Result<()> {
 
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             main.update()?;
-            let use_pld = !is_offline;
-            let offline_busy = prpr::rephi::is_offline_rendering();
-            let due = if use_pld && !offline_busy {
-                prpr::spout_out::take_spout_60fps_tick(&mut last_tick)
-            } else {
-                true
-            };
-            if use_pld {
-                if due {
-                    let rt = {
-                        let mut guard = ssaa_rt.borrow_mut();
-                        let need_new = guard
-                            .as_ref()
-                            .map(|(w, h, _)| *w != plg_rw || *h != plg_rh)
-                            .unwrap_or(true);
-                        if need_new {
-                            let new_rt = render_target(plg_rw, plg_rh);
-                            new_rt.texture.set_filter(FilterMode::Linear);
-                            *guard = Some((plg_rw, plg_rh, new_rt));
-                        }
-                        guard.as_ref().unwrap().2.clone()
-                    };
-                    prpr::ui::set_global_ui_render_target(Some(rt));
-                    main.viewport = Some((0, 0, plg_rw as i32, plg_rh as i32));
-                    main.render(&mut painter)?;
-                    prpr::ui::set_global_ui_render_target(None);
-                }
-                if let Some((_, _, rt)) = ssaa_rt.borrow().as_ref() {
-                    let comp_tex = if let Some(comp) = compositor.as_mut() {
-                        if due && !offline_busy {
-                            comp.composite_and_publish(rt.texture)
-                        } else {
-                            comp.preview_texture().unwrap_or(rt.texture)
-                        }
-                    } else {
-                        rt.texture
-                    };
-                    dashboard.render(&mut painter, comp_tex, live_fps_display);
-                }
-            } else {
-                prpr::ui::set_global_ui_render_target(None);
-                main.viewport = None;
+            let due = prpr::spout_out::take_spout_60fps_tick(&mut last_tick);
+            if due {
+                let (plg_rw, plg_rh) = prpr::spout_out::get_broadcast_layout().plg_render_size(profile);
+                let rt = {
+                    let mut guard = ssaa_rt.borrow_mut();
+                    let need_new = guard
+                        .as_ref()
+                        .map(|(w, h, _)| *w != plg_rw || *h != plg_rh)
+                        .unwrap_or(true);
+                    if need_new {
+                        let new_rt = render_target(plg_rw, plg_rh);
+                        new_rt.texture.set_filter(FilterMode::Linear);
+                        *guard = Some((plg_rw, plg_rh, new_rt));
+                    }
+                    guard.as_ref().unwrap().2.clone()
+                };
+                prpr::ui::set_global_ui_render_target(Some(rt));
+                main.viewport = Some((0, 0, plg_rw as i32, plg_rh as i32));
                 main.render(&mut painter)?;
-                if !prpr::rephi::is_offline_rendering() {
-                    dashboard.render_titlebar_overlay(&mut painter, live_fps_display);
-                }
+                prpr::ui::set_global_ui_render_target(None);
+            }
+            if let Some((_, _, rt)) = ssaa_rt.borrow().as_ref() {
+                let comp_tex = if due {
+                    compositor.composite_and_publish(rt.texture)
+                } else {
+                    compositor.preview_texture().unwrap_or(rt.texture)
+                };
+                dashboard.render(&mut painter, comp_tex, live_fps_display);
             }
             prpr::ext::flush_pending_texture_deletions();
             Ok(())

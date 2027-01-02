@@ -15,7 +15,7 @@ use prpr::{
     info::ChartInfo,
     scene::{request_input, return_input, show_error, show_message, take_input, GameMode, LoadingScene, NextScene},
     task::Task,
-    ui::{button_hit, button_hit_large, clip_rounded_rect, DRectButton, Dialog, RectButton, Ui},
+    ui::{button_hit, button_hit_large, clip_rounded_rect, DRectButton, Dialog, Ui},
 };
 use std::{
     borrow::Cow,
@@ -63,9 +63,10 @@ pub struct HomePage {
     bp_card_rects: Vec<(String, Rect)>,
     bp_cover_texs: std::collections::HashMap<String, SafeTexture>,
     bp_confirm_rect: Rect,
-    bp_page: usize,
-    bp_prev_btn: RectButton,
-    bp_next_btn: RectButton,
+    bp_scroll: f32,
+    bp_scroll_max: f32,
+    bp_grid_rect: Rect,
+    bp_touch_drag: Option<(u64, f32, f32, bool)>,
     tm_title_hold: Option<(u64, Vec2, f32)>,
 }
 
@@ -106,9 +107,10 @@ impl HomePage {
             bp_card_rects: Vec::new(),
             bp_cover_texs: std::collections::HashMap::new(),
             bp_confirm_rect: Rect::default(),
-            bp_page: 0,
-            bp_prev_btn: RectButton::new(),
-            bp_next_btn: RectButton::new(),
+            bp_scroll: 0.0,
+            bp_scroll_max: 0.0,
+            bp_grid_rect: Rect::default(),
+            bp_touch_drag: None,
             tm_title_hold: None,
         })
     }
@@ -123,22 +125,15 @@ impl HomePage {
             let ir = Rect::new(cx - icon_sz / 2., cy - 0.26, icon_sz, icon_sz);
             ui.fill_path(&ir.rounded(0.028), (*self.icons.icon, ir));
 
-            // "/ PhiLive" title
+            // "PhiLive" title
             let title_y = ir.bottom() + 0.085;
             let title_r = ui
                 .text("PhiLive")
-                .pos(cx + 0.025, title_y)
+                .pos(cx, title_y)
                 .anchor(0.5, 0.5)
                 .no_baseline()
                 .size(0.95)
                 .color(WHITE)
-                .draw_using(&BOLD_FONT);
-            ui.text("/")
-                .pos(title_r.x - 0.025, title_y)
-                .anchor(1., 0.5)
-                .no_baseline()
-                .size(0.95)
-                .color(Color::from_rgba(110, 210, 255, 255))
                 .draw_using(&BOLD_FONT);
 
             // Version line
@@ -152,9 +147,9 @@ impl HomePage {
 
             // Active judge mode badge
             let judge_label = match get_data().config.judge_mode {
-                JudgeMode::Default => "判定模式 · 默认",
-                JudgeMode::Enhanced => "判定模式 · 增强判定",
-                JudgeMode::Challenge => "判定模式 · 课题模式",
+                JudgeMode::Default => prpr::stl!("judge-default"),
+                JudgeMode::Enhanced => prpr::stl!("judge-enhanced"),
+                JudgeMode::Challenge => prpr::stl!("judge-challenge"),
             };
             let badge_y = ver_y + 0.062;
             let mut jt = ui
@@ -169,82 +164,136 @@ impl HomePage {
         });
     }
 
-    fn render_tournament_ready(&mut self, ui: &mut Ui, s: &mut SharedState) {
+    fn render_tournament_ready(&mut self, ui: &mut Ui, _s: &mut SharedState) {
         let sync_opt = prpr::tournament::get_client_sync_state();
         let has_pool = sync_opt.as_ref().is_some_and(|st| !st.pool.is_empty());
 
         if !has_pool {
             self.bp_card_rects.clear();
             self.bp_confirm_rect = Rect::default();
-            s.render_fader(ui, |ui| {
-                ui.text("PhiLive 赛事模式")
-                    .pos(0.0, -0.10)
-                    .anchor(0.5, 0.5)
-                    .no_baseline()
-                    .size(0.86)
-                    .color(WHITE)
-                    .draw_using(&BOLD_FONT);
+            use prpr::winui::WinUiTheme;
+            let top = ui.top;
+            ui.fill_rect(ui.screen_rect(), WinUiTheme::MICA_BASE);
 
-                let (sub_text, sub_color) = if let Some(peer) = prpr::mirror::get_connected_peer() {
-                    (format!("已连接 {peer}"), Color::from_rgba(105, 245, 155, 255))
-                } else if let Some(target) = prpr::mirror::tablet_tournament_host() {
-                    (format!("正在连接 {target}"), Color::from_rgba(255, 214, 105, 255))
-                } else {
-                    ("正在搜索主机".to_string(), Color::from_rgba(255, 214, 105, 255))
-                };
+            // Unified Top Bar (matching Ban/Pick Console)
+            let top_y = -top + 0.068;
+            ui.text("PhiLive")
+                .pos(-0.92, top_y)
+                .anchor(0.0, 0.5)
+                .no_baseline()
+                .size(0.52)
+                .color(WinUiTheme::TEXT_PRIMARY)
+                .draw_using(&BOLD_FONT);
 
-                ui.text(sub_text)
-                    .pos(0.0, 0.03)
-                    .anchor(0.5, 0.5)
-                    .no_baseline()
-                    .size(0.46)
-                    .color(sub_color)
-                    .draw();
-
-                if let Some(ref st) = sync_opt {
-                    if prpr::mirror::get_connected_peer().is_some() {
-                        let seat = (b'A' + (st.my_slot % 26)) as char;
-                        let name_part = if st.my_name.trim().is_empty() {
-                            format!("席位 {seat}")
-                        } else {
-                            format!("席位 {seat}  ·  {}", st.my_name)
-                        };
-                        let id_str = if st.my_team > 0 {
-                            format!("{name_part}  ·  {}", prpr::tournament::team_label(st.my_team))
-                        } else {
-                            name_part
-                        };
-                        let id_col = match st.my_team {
-                            1 => Color::from_rgba(255, 148, 162, 248),
-                            2 => Color::from_rgba(136, 206, 255, 248),
-                            _ => Color::from_rgba(168, 224, 255, 240),
-                        };
-                        ui.text(id_str)
-                            .pos(0.0, 0.14)
-                            .anchor(0.5, 0.5)
-                            .no_baseline()
-                            .size(0.42)
-                            .color(id_col)
-                            .draw_using(&BOLD_FONT);
-                    }
-                }
-
-                if let Some(status) = prpr::mirror::tablet_tournament_status() {
-                    let is_warn = status.starts_with("主机");
-                    ui.text(status)
-                        .pos(0.0, 0.25)
-                        .anchor(0.5, 0.5)
+            if let Some(ref st) = sync_opt {
+                if prpr::mirror::get_connected_peer().is_some() {
+                    let seat = (b'A' + (st.my_slot % 26)) as char;
+                    let me_lbl = match (st.my_name.trim().is_empty(), st.my_team) {
+                        (true, 0) => prpr::stl!("fmt-seat", "seat" => seat),
+                        (true, tm) => prpr::stl!("fmt-seat-named", "seat" => seat, "name" => prpr::tournament::team_label(tm)),
+                        (false, 0) => format!("{seat} · {}", st.my_name),
+                        (false, tm) => format!("{seat} · {} · {}", st.my_name, prpr::tournament::team_label(tm)),
+                    };
+                    let me_col = match st.my_team {
+                        1 => Color::from_rgba(255, 138, 152, 250),
+                        2 => Color::from_rgba(122, 204, 255, 250),
+                        _ => WinUiTheme::ACCENT_TEXT,
+                    };
+                    ui.text(me_lbl)
+                        .pos(0.92, top_y)
+                        .anchor(1.0, 0.5)
                         .no_baseline()
-                        .size(if is_warn { 0.42 } else { 0.36 })
-                        .max_width(1.75)
-                        .color(if is_warn {
-                            Color::from_rgba(255, 162, 112, 252)
-                        } else {
-                            Color::from_rgba(140, 215, 255, 235)
-                        })
-                        .draw();
+                        .max_width(0.55)
+                        .size(0.36)
+                        .color(me_col)
+                        .draw_using(&BOLD_FONT);
                 }
-            });
+            }
+
+            // Centered WinUI 3 Dark Ready Card
+            let (conn_text, conn_col, conn_bg) = if let Some(peer) = prpr::mirror::get_connected_peer() {
+                (
+                    prpr::stl!("fmt-connected-peer", "peer" => peer),
+                    WinUiTheme::SUCCESS,
+                    Color::new(0.10, 0.24, 0.18, 0.92),
+                )
+            } else if let Some(target) = prpr::mirror::tablet_tournament_host() {
+                (
+                    prpr::stl!("fmt-connecting-peer", "peer" => target),
+                    WinUiTheme::AMBER,
+                    Color::new(0.24, 0.20, 0.10, 0.92),
+                )
+            } else {
+                (
+                    prpr::stl!("searching-for-host").to_string(),
+                    WinUiTheme::AMBER,
+                    Color::new(0.24, 0.20, 0.10, 0.92),
+                )
+            };
+
+            let status_opt = prpr::mirror::tablet_tournament_status();
+            let card_w = 1.24_f32;
+            let card_h = if status_opt.is_some() { 0.44_f32 } else { 0.34_f32 };
+            let card_r = Rect::new(-card_w * 0.5, -card_h * 0.5, card_w, card_h);
+            let card_path = card_r.rounded(0.020);
+            ui.fill_path(&card_path, WinUiTheme::LAYER_DEFAULT);
+            ui.stroke_path(&card_path, 0.0028, WinUiTheme::STROKE_SURFACE);
+
+            // Title inside card
+            ui.text(prpr::stl!("philive-tournament"))
+                .pos(0.0, card_r.y + 0.088)
+                .anchor(0.5, 0.5)
+                .no_baseline()
+                .size(0.66)
+                .color(WinUiTheme::TEXT_PRIMARY)
+                .draw_using(&BOLD_FONT);
+
+            // Connection Status InfoBar (WinUI 3 Rounded InfoBar)
+            let info_w = card_w - 0.12;
+            let info_h = 0.082_f32;
+            let info_r = Rect::new(-info_w * 0.5, card_r.y + 0.168, info_w, info_h);
+            let info_path = info_r.rounded(0.014);
+            ui.fill_path(&info_path, conn_bg);
+            ui.stroke_path(&info_path, 0.0022, WinUiTheme::STROKE_SURFACE);
+            ui.fill_path(
+                &Rect::new(info_r.x + 0.012, info_r.y + 0.016, 0.007, info_r.h - 0.032).rounded(0.0035),
+                conn_col,
+            );
+            ui.text(conn_text)
+                .pos(info_r.x + 0.034, info_r.center().y)
+                .anchor(0.0, 0.5)
+                .no_baseline()
+                .max_width(info_w - 0.06)
+                .size(0.36)
+                .color(conn_col)
+                .draw_using(&BOLD_FONT);
+
+            // Optional Tournament Status InfoBar
+            if let Some(status) = status_opt {
+                let is_warn = status.starts_with("主机");
+                let st_col = if is_warn { WinUiTheme::AMBER } else { WinUiTheme::ACCENT_TEXT };
+                let st_bg = if is_warn {
+                    Color::new(0.24, 0.20, 0.10, 0.92)
+                } else {
+                    WinUiTheme::LAYER_ELEVATED
+                };
+                let st_r = Rect::new(-info_w * 0.5, info_r.bottom() + 0.022, info_w, 0.076);
+                let st_path = st_r.rounded(0.014);
+                ui.fill_path(&st_path, st_bg);
+                ui.stroke_path(&st_path, 0.0022, WinUiTheme::STROKE_SURFACE);
+                ui.fill_path(
+                    &Rect::new(st_r.x + 0.012, st_r.y + 0.015, 0.007, st_r.h - 0.030).rounded(0.0035),
+                    st_col,
+                );
+                ui.text(status)
+                    .pos(st_r.x + 0.034, st_r.center().y)
+                    .anchor(0.0, 0.5)
+                    .no_baseline()
+                    .max_width(info_w - 0.06)
+                    .size(0.33)
+                    .color(st_col)
+                    .draw();
+            }
             return;
         }
 
@@ -272,12 +321,13 @@ impl HomePage {
             }
         }
 
-        // Background dim for crisp readability over home background
-        ui.fill_rect(ui.screen_rect(), Color::from_rgba(6, 10, 18, 212));
+        // WinUI 3 Dark Mica backdrop for Tournament Client UI
+        use prpr::winui::WinUiTheme;
+        ui.fill_rect(ui.screen_rect(), WinUiTheme::MICA_BASE);
 
         // Top Bar: Title (left 9-tap exit / long-press IP) | Series Scoreboard (center) | My Identity (right)
         let top_y = -top + 0.068;
-        ui.text("/ PhiLive")
+        ui.text("PhiLive")
             .pos(-0.92, top_y)
             .anchor(0.0, 0.5)
             .no_baseline()
@@ -309,8 +359,8 @@ impl HomePage {
 
         let seat = (b'A' + (st.my_slot % 26)) as char;
         let me_lbl = match (st.my_name.trim().is_empty(), st.my_team) {
-            (true, 0) => format!("席位 {seat}"),
-            (true, tm) => format!("席位 {seat} · {}", prpr::tournament::team_label(tm)),
+            (true, 0) => prpr::stl!("fmt-seat", "seat" => seat),
+            (true, tm) => prpr::stl!("fmt-seat-named", "seat" => seat, "name" => prpr::tournament::team_label(tm)),
             (false, 0) => format!("{seat} · {}", st.my_name),
             (false, tm) => format!("{seat} · {} · {}", st.my_name, prpr::tournament::team_label(tm)),
         };
@@ -328,41 +378,41 @@ impl HomePage {
             .color(me_col)
             .draw_using(&BOLD_FONT);
 
-        // Turn Status Banner
+        // Turn Status Banner (WinUI 3 Rounded InfoBar)
         let banner_r = Rect::new(-0.92, -top + 0.122, 1.84, 0.074);
         let (banner_txt, banner_col, banner_bg) = if let Some(status) = prpr::mirror::tablet_tournament_status()
             .filter(|s| s.starts_with("接收") || s.starts_with("主机"))
         {
-            (status, Color::from_rgba(255, 212, 108, 252), Color::from_rgba(44, 34, 14, 220))
+            (status, WinUiTheme::AMBER, Color::new(0.24, 0.20, 0.10, 0.94))
         } else if my_turn {
             if st.turn_is_pick {
                 (
-                    "当前回合：选图".to_string(),
-                    Color::from_rgba(92, 242, 174, 255),
-                    Color::from_rgba(16, 62, 48, 225),
+                    prpr::stl!("your-turn-pick").to_string(),
+                    WinUiTheme::SUCCESS,
+                    Color::new(0.10, 0.24, 0.18, 0.94),
                 )
             } else {
                 (
-                    "当前回合：禁图".to_string(),
-                    Color::from_rgba(255, 118, 134, 255),
-                    Color::from_rgba(68, 20, 30, 225),
+                    prpr::stl!("your-turn-ban").to_string(),
+                    WinUiTheme::CRITICAL,
+                    Color::new(0.28, 0.11, 0.14, 0.94),
                 )
             }
         } else if st.turn_active {
             let who = if let Some(sl) = st.turn_slot {
-                format!("席位 {}", (b'A' + (sl % 26)) as char)
+                prpr::stl!("fmt-seat", "seat" => (b'A' + (sl % 26)) as char)
             } else if st.turn_team == 1 {
                 st.red_name.clone()
             } else if st.turn_team == 2 {
                 st.blue_name.clone()
             } else {
-                "选手".to_string()
+                prpr::stl!("player-2").to_string()
             };
-            let act = if st.turn_is_pick { "选图" } else { "禁图" };
+            let act = if st.turn_is_pick { prpr::stl!("pick") } else { prpr::stl!("ban-2") };
             (
-                format!("等待 {who} {act}"),
-                Color::from_rgba(176, 204, 236, 235),
-                Color::from_rgba(14, 22, 36, 205),
+                prpr::stl!("fmt-waiting-actor", "who" => who, "action" => act),
+                WinUiTheme::TEXT_SECONDARY,
+                WinUiTheme::LAYER_DEFAULT,
             )
         } else if let Some(ref pk) = st.picked_key {
             let p_name = st
@@ -372,46 +422,70 @@ impl HomePage {
                 .map(|p| format!("[{}] {}", p.tag, p.title))
                 .unwrap_or_default();
             (
-                format!("已选定 {p_name}"),
-                Color::from_rgba(104, 228, 255, 248),
-                Color::from_rgba(14, 34, 52, 215),
+                prpr::stl!("fmt-selected-chart", "title" => p_name),
+                WinUiTheme::ACCENT_TEXT,
+                WinUiTheme::LAYER_ELEVATED,
             )
         } else {
             (
-                "等待开始选图".to_string(),
-                Color::from_rgba(156, 176, 204, 225),
-                Color::from_rgba(12, 18, 30, 198),
+                prpr::stl!("waiting-for-referee-to-start-draft").to_string(),
+                WinUiTheme::TEXT_TERTIARY,
+                WinUiTheme::LAYER_DEFAULT,
             )
         };
-        ui.fill_rect(banner_r, banner_bg);
-        ui.fill_rect(Rect::new(banner_r.x, banner_r.y, 0.008, banner_r.h), banner_col);
+        let banner_path = banner_r.rounded(0.014);
+        ui.fill_path(&banner_path, banner_bg);
+        ui.stroke_path(&banner_path, 0.0025, WinUiTheme::STROKE_SURFACE);
+        ui.fill_path(
+            &Rect::new(banner_r.x + 0.010, banner_r.y + 0.014, 0.007, banner_r.h - 0.028).rounded(0.0035),
+            banner_col,
+        );
         ui.text(banner_txt)
-            .pos(banner_r.x + 0.026, banner_r.center().y)
+            .pos(banner_r.x + 0.030, banner_r.center().y)
             .anchor(0.0, 0.5)
             .no_baseline()
-            .max_width(1.78)
-            .size(0.36)
+            .max_width(1.52)
+            .size(0.35)
             .color(banner_col)
             .draw_using(&BOLD_FONT);
+        ui.text(prpr::stl!("fmt-pool-total", "count" => st.pool.len()))
+            .pos(banner_r.right() - 0.024, banner_r.center().y)
+            .anchor(1.0, 0.5)
+            .no_baseline()
+            .size(0.28)
+            .color(WinUiTheme::TEXT_SECONDARY)
+            .draw();
 
-        // Paginated 3x3 Map Pool Grid with Cover Art & Metadata
-        let per_page = 9usize;
-        let total_pages = st.pool.len().div_ceil(per_page).max(1);
-        if self.bp_page >= total_pages {
-            self.bp_page = total_pages - 1;
-        }
-        let start_idx = self.bp_page * per_page;
-        let page_slice = &st.pool[start_idx..(start_idx + per_page).min(st.pool.len())];
-
+        // Smooth Vertical Scrollable 3-Column Map Pool Grid with Cover Art & Metadata
+        // When it's not our turn, there is no bottom confirm button — extend grid all the way down!
         let grid_top = banner_r.bottom() + 0.020;
-        let foot_h = 0.115;
-        let grid_bot = top - foot_h - 0.018;
+        let foot_h = if my_turn { 0.115 } else { 0.0 };
+        let grid_bot = top - foot_h - 0.020;
+        let grid_h = (grid_bot - grid_top).max(0.20);
         let cols = 3usize;
-        let rows = 3usize;
+        let vis_rows = 3usize;
         let gap_x = 0.020;
         let gap_y = 0.018;
-        let card_w = (1.84 - gap_x * (cols as f32 - 1.0)) / cols as f32;
-        let card_h = ((grid_bot - grid_top - gap_y * (rows as f32 - 1.0)) / rows as f32).max(0.14);
+        let total_rows = st.pool.len().div_ceil(cols).max(1);
+        let card_h = ((grid_h - gap_y * (vis_rows as f32 - 1.0)) / vis_rows as f32).max(0.14);
+        let total_content_h = total_rows as f32 * card_h + (total_rows.saturating_sub(1)) as f32 * gap_y;
+        self.bp_scroll_max = (total_content_h - grid_h).max(0.0);
+
+        // Mouse wheel scrolling on desktop PLC
+        let (_, wy) = mouse_wheel();
+        if wy.abs() > 0.001 && self.bp_scroll_max > 0.001 {
+            let step = if wy.abs() > 4.0 { -wy * 0.0018 } else { -wy * 0.08 };
+            self.bp_scroll = (self.bp_scroll + step).clamp(0.0, self.bp_scroll_max);
+        }
+        self.bp_scroll = self.bp_scroll.clamp(0.0, self.bp_scroll_max);
+
+        let sb_space = if self.bp_scroll_max > 0.001 { 0.018 } else { 0.0 };
+        let grid_w = 1.84 - sb_space;
+        let card_w = (grid_w - gap_x * (cols as f32 - 1.0)) / cols as f32;
+        let clip_top = banner_r.bottom() + 0.002;
+        let clip_bot = top - foot_h - 0.004;
+        let grid_rect = Rect::new(-0.92, clip_top, 1.84, (clip_bot - clip_top).max(grid_h));
+        self.bp_grid_rect = ui.rect_to_global(grid_rect);
 
         if self
             .bp_selected_key
@@ -422,192 +496,190 @@ impl HomePage {
         }
 
         self.bp_card_rects.clear();
-        for (i, item) in page_slice.iter().enumerate() {
-            let c = i % cols;
-            let r = i / cols;
-            let cx = -0.92 + c as f32 * (card_w + gap_x);
-            let cy = grid_top + r as f32 * (card_h + gap_y);
-            let cr = Rect::new(cx, cy, card_w, card_h);
-            self.bp_card_rects.push((item.chart_key.clone(), cr));
-
-            let is_sel = self.bp_selected_key.as_deref() == Some(item.chart_key.as_str());
-            let is_dim = item.status_code == 1 || item.status_code == 3;
-            let (veil_col, rim_col, status_opt) = match item.status_code {
-                1 => (
-                    Color::from_rgba(18, 10, 14, 214),
-                    Color::from_rgba(238, 86, 104, 215),
-                    Some((format!("BAN · {}", item.status_by), Color::from_rgba(255, 118, 134, 250))),
-                ),
-                2 => (
-                    Color::from_rgba(10, 26, 38, 162),
-                    Color::from_rgba(88, 236, 176, 255),
-                    Some((format!("PICK · {}", item.status_by), Color::from_rgba(98, 248, 184, 255))),
-                ),
-                3 => (
-                    Color::from_rgba(8, 12, 18, 214),
-                    Color::from_rgba(116, 132, 158, 130),
-                    Some(("完赛".to_string(), Color::from_rgba(164, 182, 208, 225))),
-                ),
-                _ if is_sel => (
-                    Color::from_rgba(12, 34, 56, 142),
-                    Color::from_rgba(112, 228, 255, 255),
-                    Some(("已选".to_string(), Color::from_rgba(128, 236, 255, 255))),
-                ),
-                _ => (
-                    Color::from_rgba(8, 14, 24, 168),
-                    Color::from_rgba(78, 192, 255, 118),
-                    None,
-                ),
-            };
-
-            // Full-bleed cover artwork + dark readable veil
-            ui.fill_rect(cr, Color::from_rgba(12, 18, 30, 235));
-            if let Some(tex) = self.bp_cover_texs.get(&item.chart_key) {
-                let tint = if is_dim {
-                    Color::from_rgba(145, 145, 155, 255)
-                } else {
-                    WHITE
-                };
-                ui.fill_rect(cr, (**tex, cr, ScaleType::CropCenter, tint));
-            }
-            ui.fill_rect(cr, veil_col);
-
-            // Selection / status border
-            ui.fill_rect(Rect::new(cr.x, cr.y, if is_sel { 0.011 } else { 0.006 }, cr.h), rim_col);
-            if is_sel || item.status_code == 2 {
-                let b = if is_sel { 0.0045 } else { 0.003 };
-                ui.fill_rect(Rect::new(cr.x, cr.y, cr.w, b), rim_col);
-                ui.fill_rect(Rect::new(cr.x, cr.bottom() - b, cr.w, b), rim_col);
-                ui.fill_rect(Rect::new(cr.right() - b, cr.y, b, cr.h), rim_col);
-            }
-
-            let tag_col = if item.tag.starts_with("AT") {
-                Color::from_rgba(232, 92, 128, 245)
-            } else if item.tag.starts_with("IN") {
-                Color::from_rgba(228, 126, 62, 245)
-            } else if item.tag.starts_with("HD") {
-                Color::from_rgba(66, 158, 232, 245)
-            } else if item.tag.eq_ignore_ascii_case("TB") {
-                Color::from_rgba(218, 168, 42, 252)
-            } else {
-                Color::from_rgba(72, 188, 146, 245)
-            };
-            let tag_r = Rect::new(cr.x + 0.020, cr.y + 0.015, 0.090, 0.040);
-            ui.fill_rect(tag_r, tag_col);
-            ui.text(&item.tag)
-                .pos(tag_r.center().x, tag_r.center().y)
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .size(0.25)
-                .color(WHITE)
-                .draw_using(&PGR_FONT);
-
-            ui.text(format!("{} ({:.1})", item.level, item.difficulty))
-                .pos(tag_r.right() + 0.012, tag_r.center().y)
-                .anchor(0.0, 0.5)
-                .no_baseline()
-                .size(0.24)
-                .color(Color::from_rgba(218, 232, 250, if is_dim { 155 } else { 242 }))
-                .draw_using(&PGR_FONT);
-
-            if let Some((st_lbl, st_col)) = status_opt {
-                ui.text(st_lbl)
-                    .pos(cr.right() - 0.016, tag_r.center().y)
-                    .anchor(1.0, 0.5)
-                    .no_baseline()
-                    .max_width(card_w * 0.44)
-                    .size(0.23)
-                    .color(st_col)
-                    .draw_using(&BOLD_FONT);
-            }
-
-            ui.text(&item.title)
-                .pos(cr.x + 0.020, cr.y + cr.h * 0.48)
-                .anchor(0.0, 0.5)
-                .no_baseline()
-                .max_width(card_w - 0.036)
-                .size(0.35)
-                .color(if is_dim {
-                    Color::from_rgba(168, 178, 196, 200)
-                } else {
-                    WHITE
-                })
-                .draw_using(&BOLD_FONT);
-
-            let author_line = if !item.charter.trim().is_empty() {
-                format!("{}  /  {}", item.composer, item.charter)
-            } else {
-                item.composer.clone()
-            };
-            ui.text(author_line)
-                .pos(cr.x + 0.020, cr.y + cr.h * 0.69)
-                .anchor(0.0, 0.5)
-                .no_baseline()
-                .max_width(card_w - 0.036)
-                .size(0.22)
-                .color(Color::from_rgba(196, 212, 234, if is_dim { 140 } else { 225 }))
-                .draw();
-
-            let meta_line = if item.total_notes > 0 || item.track_length > 1.0 {
-                let secs = item.track_length.round() as u32;
-                let dur = format!("{}:{:02}", secs / 60, secs % 60);
-                if item.total_notes > 0 {
-                    format!(
-                        "{} Notes · {} · {:.1}/{} NPS",
-                        item.total_notes, dur, item.avg_nps, item.peak_nps
-                    )
-                } else {
-                    dur
+        ui.scissor(grid_rect, |ui| {
+            for (i, item) in st.pool.iter().enumerate() {
+                let c = i % cols;
+                let r = i / cols;
+                let cx = -0.92 + c as f32 * (card_w + gap_x);
+                let cy = grid_top + r as f32 * (card_h + gap_y) - self.bp_scroll;
+                if cy + card_h < clip_top - 0.01 || cy > clip_bot + 0.01 {
+                    continue;
                 }
-            } else {
-                String::new()
-            };
-            if !meta_line.is_empty() {
-                ui.text(meta_line)
-                    .pos(cr.x + 0.020, cr.bottom() - 0.022)
+                let cr = Rect::new(cx, cy, card_w, card_h);
+                // Clip hitbox to visible grid viewport so partially-clipped cards can't be tapped outside
+                let vis_top = cy.max(clip_top);
+                let vis_bot = (cy + card_h).min(clip_bot);
+                if vis_bot > vis_top {
+                    self.bp_card_rects.push((
+                        item.chart_key.clone(),
+                        ui.rect_to_global(Rect::new(cx, vis_top, card_w, vis_bot - vis_top)),
+                    ));
+                }
+
+                let is_sel = self.bp_selected_key.as_deref() == Some(item.chart_key.as_str());
+                let is_dim = item.status_code == 1 || item.status_code == 3;
+                let (veil_col, rim_col, status_opt) = match item.status_code {
+                    1 => (
+                        Color::new(0.11, 0.07, 0.08, 0.84),
+                        WinUiTheme::ROSE,
+                        Some((format!("BAN · {}", item.status_by), WinUiTheme::CRITICAL)),
+                    ),
+                    2 => (
+                        Color::new(0.08, 0.16, 0.14, 0.72),
+                        WinUiTheme::SUCCESS,
+                        Some((format!("PICK · {}", item.status_by), WinUiTheme::SUCCESS)),
+                    ),
+                    3 => (
+                        Color::new(0.08, 0.08, 0.09, 0.84),
+                        WinUiTheme::STROKE_CTRL,
+                        Some((prpr::stl!("played").to_string(), WinUiTheme::TEXT_TERTIARY)),
+                    ),
+                    _ if is_sel => (
+                        Color::new(0.09, 0.16, 0.22, 0.64),
+                        WinUiTheme::ACCENT,
+                        Some((prpr::stl!("picked").to_string(), WinUiTheme::ACCENT_TEXT)),
+                    ),
+                    _ => (
+                        Color::new(0.11, 0.11, 0.12, 0.72),
+                        WinUiTheme::STROKE_CARD,
+                        None,
+                    ),
+                };
+
+                // WinUI 3 Rounded Card with clipped cover artwork + Fluent dark scrim
+                let cpath = cr.rounded(0.016);
+                ui.fill_path(&cpath, WinUiTheme::CARD_SOLID);
+                if let Some(tex) = self.bp_cover_texs.get(&item.chart_key) {
+                    let tint = if is_dim {
+                        Color::from_rgba(145, 145, 155, 255)
+                    } else {
+                        WHITE
+                    };
+                    ui.fill_path(&cpath, (**tex, cr, ScaleType::CropCenter, tint));
+                }
+                ui.fill_path(&cpath, veil_col);
+                ui.stroke_path(
+                    &cpath,
+                    if is_sel || item.status_code == 2 { 0.0045 } else { 0.0022 },
+                    rim_col,
+                );
+
+                let tag_col = if item.tag.starts_with("AT") {
+                    Color::from_rgba(232, 92, 128, 245)
+                } else if item.tag.starts_with("IN") {
+                    Color::from_rgba(228, 126, 62, 245)
+                } else if item.tag.starts_with("HD") {
+                    Color::from_rgba(66, 158, 232, 245)
+                } else if item.tag.eq_ignore_ascii_case("TB") {
+                    Color::from_rgba(218, 168, 42, 252)
+                } else {
+                    Color::from_rgba(72, 188, 146, 245)
+                };
+                let tag_r = Rect::new(cr.x + 0.020, cr.y + 0.015, 0.090, 0.040);
+                ui.fill_path(&tag_r.rounded(0.008), tag_col);
+                ui.text(&item.tag)
+                    .pos(tag_r.center().x, tag_r.center().y)
+                    .anchor(0.5, 0.5)
+                    .no_baseline()
+                    .size(0.25)
+                    .color(WHITE)
+                    .draw_using(&PGR_FONT);
+
+                ui.text(format!("{} ({:.1})", item.level, item.difficulty))
+                    .pos(tag_r.right() + 0.012, tag_r.center().y)
+                    .anchor(0.0, 0.5)
+                    .no_baseline()
+                    .size(0.24)
+                    .color(Color::from_rgba(218, 232, 250, if is_dim { 155 } else { 242 }))
+                    .draw_using(&PGR_FONT);
+
+                if let Some((st_lbl, st_col)) = status_opt {
+                    ui.text(st_lbl)
+                        .pos(cr.right() - 0.016, tag_r.center().y)
+                        .anchor(1.0, 0.5)
+                        .no_baseline()
+                        .max_width(card_w * 0.44)
+                        .size(0.23)
+                        .color(st_col)
+                        .draw_using(&BOLD_FONT);
+                }
+
+                ui.text(&item.title)
+                    .pos(cr.x + 0.020, cr.y + cr.h * 0.48)
                     .anchor(0.0, 0.5)
                     .no_baseline()
                     .max_width(card_w - 0.036)
-                    .size(0.21)
-                    .color(Color::from_rgba(142, 212, 250, if is_dim { 130 } else { 225 }))
-                    .draw_using(&PGR_FONT);
+                    .size(0.35)
+                    .color(if is_dim {
+                        Color::from_rgba(168, 178, 196, 200)
+                    } else {
+                        WHITE
+                    })
+                    .draw_using(&BOLD_FONT);
+
+                let author_line = if !item.charter.trim().is_empty() {
+                    format!("{}  /  {}", item.composer, item.charter)
+                } else {
+                    item.composer.clone()
+                };
+                ui.text(author_line)
+                    .pos(cr.x + 0.020, cr.y + cr.h * 0.69)
+                    .anchor(0.0, 0.5)
+                    .no_baseline()
+                    .max_width(card_w - 0.036)
+                    .size(0.22)
+                    .color(Color::from_rgba(196, 212, 234, if is_dim { 140 } else { 225 }))
+                    .draw();
+
+                let meta_line = if item.total_notes > 0 || item.track_length > 1.0 {
+                    let secs = item.track_length.round() as u32;
+                    let dur = format!("{}:{:02}", secs / 60, secs % 60);
+                    if item.total_notes > 0 {
+                        format!(
+                            "{} Notes · {} · {:.1}/{} NPS",
+                            item.total_notes, dur, item.avg_nps, item.peak_nps
+                        )
+                    } else {
+                        dur
+                    }
+                } else {
+                    String::new()
+                };
+                if !meta_line.is_empty() {
+                    ui.text(meta_line)
+                        .pos(cr.x + 0.020, cr.bottom() - 0.022)
+                        .anchor(0.0, 0.5)
+                        .no_baseline()
+                        .max_width(card_w - 0.036)
+                        .size(0.21)
+                        .color(Color::from_rgba(142, 212, 250, if is_dim { 130 } else { 225 }))
+                        .draw_using(&PGR_FONT);
+                }
             }
+            prpr::winui::draw_rect_scroll_fades(
+                ui,
+                grid_rect,
+                self.bp_scroll,
+                self.bp_scroll_max,
+                0.055,
+                WinUiTheme::MICA_BASE,
+            );
+        });
+
+        // Slim vertical scrollbar indicator on right edge of scrollable grid
+        if self.bp_scroll_max > 0.001 {
+            let track_x = 0.92 - 0.009;
+            let thumb_h = ((grid_h / total_content_h.max(0.01)) * grid_h).clamp(0.06, grid_h);
+            let frac = (self.bp_scroll / self.bp_scroll_max).clamp(0.0, 1.0);
+            let thumb_y = grid_top + frac * (grid_h - thumb_h);
+            ui.fill_path(
+                &Rect::new(track_x, thumb_y, 0.007, thumb_h).rounded(0.0035),
+                Color::new(1.0, 1.0, 1.0, 0.36),
+            );
         }
 
-        // Bottom Bar: Pagination (left) + Selected Info / Confirm Button (right)
+        // Bottom Bar: Confirm Button (right)
         let foot_y = top - foot_h + 0.012;
-        if total_pages > 1 {
-            let prev_r = Rect::new(-0.92, foot_y, 0.16, 0.086);
-            let next_r = Rect::new(-0.56, foot_y, 0.16, 0.086);
-            self.bp_prev_btn.set(ui, prev_r);
-            self.bp_next_btn.set(ui, next_r);
-            ui.fill_rect(prev_r, Color::from_rgba(22, 32, 48, 225));
-            ui.fill_rect(next_r, Color::from_rgba(22, 32, 48, 225));
-            ui.text("上一页")
-                .pos(prev_r.center().x, prev_r.center().y)
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .size(0.29)
-                .color(WHITE)
-                .draw_using(&BOLD_FONT);
-            ui.text(format!("{}/{}", self.bp_page + 1, total_pages))
-                .pos(-0.66, prev_r.center().y)
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .size(0.31)
-                .color(Color::from_rgba(182, 206, 236, 240))
-                .draw_using(&PGR_FONT);
-            ui.text("下一页")
-                .pos(next_r.center().x, next_r.center().y)
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .size(0.29)
-                .color(WHITE)
-                .draw_using(&BOLD_FONT);
-        } else {
-            self.bp_prev_btn.set(ui, Rect::default());
-            self.bp_next_btn.set(ui, Rect::default());
-        }
 
         let confirm_r = Rect::new(0.18, foot_y, 0.74, 0.086);
         let sel_item = self
@@ -618,37 +690,43 @@ impl HomePage {
             && sel_item.is_some_and(|p| p.status_code == 0 && (st.turn_is_pick || !p.tag.eq_ignore_ascii_case("TB")));
         if can_submit {
             let p = sel_item.unwrap();
-            self.bp_confirm_rect = confirm_r;
-            let (btn_bg, btn_txt) = if st.turn_is_pick {
+            self.bp_confirm_rect = ui.rect_to_global(confirm_r);
+            let (btn_bg, btn_txt, txt_col) = if st.turn_is_pick {
                 (
-                    Color::from_rgba(32, 168, 118, 245),
-                    format!("确认选图  [{}] {}", p.tag, p.title),
+                    WinUiTheme::ACCENT_FILL,
+                    prpr::stl!("fmt-confirm-pick", "tag" => &p.tag, "title" => &p.title),
+                    WinUiTheme::ACCENT_TEXT_ON_FILL,
                 )
             } else {
                 (
-                    Color::from_rgba(208, 58, 78, 245),
-                    format!("确认禁用  [{}] {}", p.tag, p.title),
+                    Color::new(0.80, 0.22, 0.28, 0.96),
+                    prpr::stl!("fmt-confirm-ban", "tag" => &p.tag, "title" => &p.title),
+                    WHITE,
                 )
             };
-            ui.fill_rect(confirm_r, btn_bg);
+            let bpath = confirm_r.rounded(0.012);
+            ui.fill_path(&bpath, btn_bg);
+            ui.stroke_path(&bpath, 0.002, Color::new(1.0, 1.0, 1.0, 0.16));
             ui.text(btn_txt)
                 .pos(confirm_r.center().x, confirm_r.center().y)
                 .anchor(0.5, 0.5)
                 .no_baseline()
                 .max_width(confirm_r.w - 0.032)
                 .size(0.33)
-                .color(WHITE)
+                .color(txt_col)
                 .draw_using(&BOLD_FONT);
         } else {
             self.bp_confirm_rect = Rect::default();
             if my_turn {
-                ui.fill_rect(confirm_r, Color::from_rgba(20, 28, 42, 190));
-                ui.text(if st.turn_is_pick { "请选择谱面" } else { "请选择禁用谱面" })
+                let bpath = confirm_r.rounded(0.012);
+                ui.fill_path(&bpath, WinUiTheme::CTRL_DISABLED);
+                ui.stroke_path(&bpath, 0.002, WinUiTheme::STROKE_CTRL);
+                ui.text(if st.turn_is_pick { prpr::stl!("select-a-chart-to-pick") } else { prpr::stl!("select-a-chart-to-ban") })
                     .pos(confirm_r.center().x, confirm_r.center().y)
                     .anchor(0.5, 0.5)
                     .no_baseline()
                     .size(0.31)
-                    .color(Color::from_rgba(148, 168, 196, 215))
+                    .color(WinUiTheme::TEXT_DISABLED)
                     .draw_using(&BOLD_FONT);
             }
         }
@@ -723,7 +801,7 @@ impl HomePage {
             text_and_icon(s, ui, r, &mut self.btn_respack, tl!("respack"), *self.icons.respack);
 
             let r = Rect::new(r.right() + 0.02, top, 0.405, 0.23);
-            text_and_icon(s, ui, r, &mut self.btn_settings, "设置".into(), *self.icons.settings);
+            text_and_icon(s, ui, r, &mut self.btn_settings, prpr::stl!("settings").into(), *self.icons.settings);
         });
     }
 }
@@ -751,40 +829,88 @@ impl Page for HomePage {
             let sync_opt = prpr::tournament::get_client_sync_state();
             let has_pool = sync_opt.as_ref().is_some_and(|st| !st.pool.is_empty());
 
-            // Interactive Ban/Pick touches when Map Pool is active
+            // Interactive Ban/Pick touches & smooth vertical scrolling when Map Pool is active
             if has_pool {
                 let st = sync_opt.unwrap();
-                if self.bp_prev_btn.touch(touch) && self.bp_page > 0 {
-                    self.bp_page -= 1;
-                    return Ok(true);
-                }
-                let total_pages = st.pool.len().div_ceil(9).max(1);
-                if self.bp_next_btn.touch(touch) && self.bp_page + 1 < total_pages {
-                    self.bp_page += 1;
-                    return Ok(true);
-                }
-                if touch.phase == TouchPhase::Started {
-                    if self.bp_confirm_rect.w > 0.0 && self.bp_confirm_rect.contains(touch.position) && st.is_my_turn() {
-                        if let Some(key) = self.bp_selected_key.take() {
-                            button_hit();
-                            prpr::mirror::send_client_bp_select(key, st.turn_is_pick);
-                            show_message(if st.turn_is_pick { "已提交选图" } else { "已提交禁用" }).ok();
-                        }
-                        return Ok(true);
-                    }
-                    for (key, rect) in &self.bp_card_rects {
-                        if rect.contains(touch.position) {
-                            button_hit();
-                            if let Some(item) = st.pool.iter().find(|p| &p.chart_key == key) {
-                                if st.is_my_turn() && !st.turn_is_pick && item.tag.eq_ignore_ascii_case("TB") {
-                                    show_message("TB 不可禁用").warn();
-                                } else {
-                                    self.bp_selected_key = Some(key.clone());
-                                }
+                match touch.phase {
+                    TouchPhase::Started => {
+                        if self.bp_confirm_rect.w > 0.0 && self.bp_confirm_rect.contains(touch.position) && st.is_my_turn() {
+                            if let Some(key) = self.bp_selected_key.take() {
+                                button_hit();
+                                prpr::mirror::send_client_bp_select(key, st.turn_is_pick);
+                                show_message(if st.turn_is_pick { prpr::stl!("pick-submitted") } else { prpr::stl!("ban-submitted") }).ok();
                             }
                             return Ok(true);
                         }
+                        if self.bp_grid_rect.contains(touch.position) {
+                            self.bp_touch_drag = Some((touch.id, touch.position.y, self.bp_scroll, false));
+                            return Ok(true);
+                        }
                     }
+                    TouchPhase::Moved => {
+                        if let Some((tid, start_y, start_scroll, ref mut moved)) = self.bp_touch_drag {
+                            if tid == touch.id {
+                                let dy = touch.position.y - start_y;
+                                if dy.abs() > 0.018 {
+                                    *moved = true;
+                                }
+                                if *moved {
+                                    self.bp_scroll = (start_scroll - dy).clamp(0.0, self.bp_scroll_max);
+                                }
+                                return Ok(true);
+                            }
+                        }
+                    }
+                    TouchPhase::Ended => {
+                        if let Some((tid, _, _, moved)) = self.bp_touch_drag {
+                            if tid == touch.id {
+                                self.bp_touch_drag = None;
+                                if !moved {
+                                    for (key, rect) in &self.bp_card_rects {
+                                        if rect.contains(touch.position) {
+                                            button_hit();
+                                            if let Some(item) = st.pool.iter().find(|p| &p.chart_key == key) {
+                                                if item.status_code != 0 {
+                                                    show_message(prpr::stl!("chart-unavailable")).warn();
+                                                } else if st.is_my_turn()
+                                                    && !st.turn_is_pick
+                                                    && item.tag.eq_ignore_ascii_case("TB")
+                                                {
+                                                    show_message(prpr::stl!("tiebreaker-cannot-be-banned")).warn();
+                                                } else if self.bp_selected_key.as_deref() == Some(key.as_str())
+                                                    && st.is_my_turn()
+                                                {
+                                                    // Second tap on already-selected available card submits immediately!
+                                                    self.bp_selected_key = None;
+                                                    prpr::mirror::send_client_bp_select(
+                                                        key.clone(),
+                                                        st.turn_is_pick,
+                                                    );
+                                                    show_message(if st.turn_is_pick {
+                                                        prpr::stl!("pick-submitted")
+                                                    } else {
+                                                        prpr::stl!("ban-submitted")
+                                                    })
+                                                    .ok();
+                                                } else {
+                                                    self.bp_selected_key = Some(key.clone());
+                                                }
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                return Ok(true);
+                            }
+                        }
+                    }
+                    TouchPhase::Cancelled => {
+                        if self.bp_touch_drag.is_some_and(|(tid, _, _, _)| tid == touch.id) {
+                            self.bp_touch_drag = None;
+                            return Ok(true);
+                        }
+                    }
+                    _ => {}
                 }
             }
 
@@ -810,8 +936,8 @@ impl Page for HomePage {
                             self.tournament_tap_count = 0;
                             self.tm_title_hold = None;
                             let confirmed = Arc::clone(&self.tournament_exit_confirmed);
-                            Dialog::plain("退出赛事模式", "确认退出赛事模式？")
-                                .buttons(vec!["取消".to_string(), "确认退出".to_string()])
+                            Dialog::plain(prpr::stl!("exit-tournament-mode"), prpr::stl!("are-you-sure-you-want-to-exit-tournament-mode"))
+                                .buttons(vec![prpr::stl!("cancel").to_string(), prpr::stl!("exit").to_string()])
                                 .listener(move |_dialog, id| {
                                     if id == 1 {
                                         confirmed.store(true, Ordering::SeqCst);
@@ -855,7 +981,7 @@ impl Page for HomePage {
                     self.normal_left_hold = None;
                     let saved_ip = prpr::mirror::tablet_tournament_host().unwrap_or_default();
                     prpr::mirror::enter_tablet_tournament_mode(saved_ip);
-                    show_message("已进入赛事模式").ok();
+                    show_message(prpr::stl!("entered-tournament-mode")).ok();
                     return Ok(true);
                 }
             }
@@ -897,7 +1023,7 @@ impl Page for HomePage {
         let t = s.t;
         if self.tournament_exit_confirmed.swap(false, Ordering::SeqCst) {
             prpr::mirror::exit_tablet_tournament_mode();
-            show_message("已退出赛事模式").ok();
+            show_message(prpr::stl!("exited-tournament-mode")).ok();
         }
         if prpr::mirror::tablet_tournament_mode() {
             if let Some((_, _, start_t)) = self.tm_title_hold {
@@ -908,8 +1034,8 @@ impl Page for HomePage {
                     request_input(
                         "tournament_ip",
                         InputBox::new()
-                            .title("赛事主机 IP")
-                            .prompt("留空自动发现")
+                            .title(prpr::stl!("tournament-host-ip"))
+                            .prompt(prpr::stl!("leave-blank-for-auto-discovery"))
                             .default_text(&def_ip),
                     );
                 }
@@ -922,8 +1048,8 @@ impl Page for HomePage {
                 request_input(
                     "normal_manual_ip",
                     InputBox::new()
-                        .title("主机 IP")
-                        .prompt("留空自动发现")
+                        .title(prpr::stl!("host-ip"))
+                        .prompt(prpr::stl!("leave-blank-for-auto-discovery"))
                         .default_text(&cur),
                 );
             }
@@ -941,9 +1067,9 @@ impl Page for HomePage {
                 }
                 prpr::mirror::enter_tablet_tournament_mode(ip.clone());
                 if ip.is_empty() {
-                    show_message("已恢复自动发现").ok();
+                    show_message(prpr::stl!("auto-discovery-restored")).ok();
                 } else {
-                    show_message(format!("主机 IP: {ip}")).ok();
+                    show_message(prpr::stl!("fmt-host-ip", "ip" => ip)).ok();
                 }
             } else if id == "normal_manual_ip" {
                 let ip = text.trim().to_string();
@@ -957,10 +1083,10 @@ impl Page for HomePage {
                 }
                 if ip.is_empty() {
                     prpr::mirror::set_normal_manual_host(None);
-                    show_message("已恢复自动发现").ok();
+                    show_message(prpr::stl!("auto-discovery-restored")).ok();
                 } else {
                     prpr::mirror::set_normal_manual_host(Some(ip.clone()));
-                    show_message(format!("主机 IP: {ip}")).ok();
+                    show_message(prpr::stl!("fmt-host-ip", "ip" => ip)).ok();
                 }
             } else {
                 return_input(id, text);
@@ -974,6 +1100,7 @@ impl Page for HomePage {
                     config.judge_mode = prpr::mirror::tablet_tournament_judge_mode();
                     match fs::fs_from_file(&chart_dir) {
                         Ok(chart_fs) => {
+                            prpr::rephi::begin_client_recording(Some(chart_dir.clone()), &info, &config);
                             self.tournament_load_task = Some(Box::pin(LoadingScene::new(
                                 GameMode::Normal,
                                 info,
@@ -1038,10 +1165,11 @@ impl Page for HomePage {
                 let dir = dir::charts()?;
                 self.board_last = Some(path.clone());
                 self.board_task = Some(Task::new(async move {
-                    let path = format!("{dir}/{path}");
-                    let info: ChartInfo = serde_yaml::from_str(&tokio::fs::read_to_string(format!("{path}/info.yml")).await?)?;
-                    let path = format!("{path}/{}", info.illustration);
-                    Ok(Some(image::load_from_memory(&tokio::fs::read(path).await?)?))
+                    let chart_dir = prpr::dir::Dir::new(format!("{dir}/{path}"))?;
+                    let info_path = chart_dir.join("info.yml")?;
+                    let info: ChartInfo = serde_yaml::from_str(&tokio::fs::read_to_string(info_path).await?)?;
+                    let illus_path = chart_dir.join(&info.illustration)?;
+                    Ok(Some(image::load_from_memory(&tokio::fs::read(illus_path).await?)?))
                 }));
             }
         }
@@ -1053,7 +1181,7 @@ impl Page for HomePage {
         if prpr::mirror::tablet_tournament_mode() {
             self.render_tournament_ready(ui, s);
             if self.tournament_load_task.is_some() {
-                ui.full_loading("正在加载赛事谱面...", t);
+                ui.full_loading(prpr::stl!("loading-tournament-chart"), t);
             }
         } else {
             self.render_hero(ui, s);

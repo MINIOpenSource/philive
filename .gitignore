@@ -26,12 +26,18 @@
 /platforms/ios/philive.xcodeproj/xcuserdata/
 /platforms/ios/xcode/LocalSigning.xcconfig
 
-# Runtime data & OS junk
+# Runtime data, signing secrets & OS junk
 /data/
 /cache/
 /replays/
+/server/
 *.log
 *.bak
+*.jks
+*.keystore
+*.p12
+*.cer
+*.p7b
 .DS_Store
 Thumbs.db
 /.idea/

@@ -70,6 +70,9 @@ jobs:
       - name: Workspace Check
         run: cargo check --workspace --exclude prpr-weblive --tests
 
+      - name: PLU CLI Smoke Check
+        run: cargo run -p philive-unified -- --help
+
       - name: Unit & L10n Tests
         run: |
           cargo test -p prpr --features "server client log" --lib
@@ -124,6 +127,9 @@ jobs:
       - name: Workspace Check
         run: cargo check --workspace --exclude prpr-weblive --tests
 
+      - name: PLU CLI Smoke Check
+        run: cargo run -p philive-unified -- --help
+
       - name: Unit & L10n Tests
         run: |
           cargo test -p prpr --features "server client log" --lib
@@ -171,6 +177,9 @@ jobs:
 
       - name: Workspace Check
         run: cargo check --workspace --exclude prpr-weblive --tests
+
+      - name: PLU CLI Smoke Check
+        run: cargo run -p philive-unified -- --help
 
       - name: Unit & L10n Tests
         run: |

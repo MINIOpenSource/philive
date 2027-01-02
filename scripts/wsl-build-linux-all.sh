@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.3.1}"
+VERSION="${1:-0.4.0}"
 WIN_REPO="/mnt/d/.dev/philive"
 WORK_ROOT="/tmp/philive-linux-build"
 
@@ -164,6 +164,7 @@ WRAP
       -p philive-dashboard \
       -p philive-hub \
       -p philive-player
+    cargo build --release --target "$TRIPLE" -p philive-unified
   )
   cp -f "target/$TRIPLE/release/philive-client"    "$WIN_REPO/release/PLC-${VERSION}-linux-${ARCH}"
   cp -f "target/$TRIPLE/release/philive-server"    "$WIN_REPO/release/PLS-${VERSION}-linux-${ARCH}"
@@ -171,6 +172,7 @@ WRAP
   cp -f "target/$TRIPLE/release/philive-dashboard" "$WIN_REPO/release/PLD-${VERSION}-linux-${ARCH}"
   cp -f "target/$TRIPLE/release/philive-hub"       "$WIN_REPO/release/PLH-${VERSION}-linux-${ARCH}"
   cp -f "target/$TRIPLE/release/philive-player"    "$WIN_REPO/release/PLP-${VERSION}-linux-${ARCH}"
+  cp -f "target/$TRIPLE/release/philive-unified"   "$WIN_REPO/release/PLU-${VERSION}-linux-${ARCH}"
 }
 
 build_linux_arch "x86_64" "x86_64-unknown-linux-gnu"

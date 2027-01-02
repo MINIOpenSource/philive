@@ -1,7 +1,4 @@
-use crate::{
-    client::{Character, Chart, LocalCollection, Ptr, User},
-    dir,
-};
+use crate::{collection::LocalCollection, dir};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
@@ -18,7 +15,7 @@ use std::{
     path::Path,
     sync::{atomic::Ordering, Arc},
 };
-use tracing::{debug, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 const MAX_IMPORT_RETRIES: u8 = 2;
@@ -27,7 +24,6 @@ const MAX_IMPORT_RETRIES: u8 = 2;
 #[serde(rename_all = "camelCase")]
 pub struct BriefChartInfo {
     pub id: Option<i32>,
-    pub uploader: Option<Ptr<User>>,
     pub name: String,
     pub level: String,
     pub difficulty: f32,
@@ -43,31 +39,10 @@ pub struct BriefChartInfo {
     pub has_unlock: bool,
 }
 
-impl BriefChartInfo {
-    pub fn from_chart(chart: &Chart) -> Self {
-        Self {
-            id: Some(chart.id),
-            uploader: Some(chart.uploader.clone()),
-            name: chart.name.clone(),
-            level: chart.level.clone(),
-            difficulty: chart.difficulty,
-            intro: chart.description.clone().unwrap_or_default(),
-            charter: chart.charter.clone(),
-            composer: chart.composer.clone(),
-            illustrator: chart.illustrator.clone(),
-            created: Some(chart.created),
-            updated: Some(chart.updated),
-            chart_updated: Some(chart.chart_updated),
-            has_unlock: false,
-        }
-    }
-}
-
 impl From<ChartInfo> for BriefChartInfo {
     fn from(info: ChartInfo) -> Self {
         Self {
             id: info.id,
-            uploader: info.uploader.map(Ptr::new),
             name: info.name,
             level: info.level,
             difficulty: info.difficulty,
@@ -95,48 +70,16 @@ pub struct LocalChart {
     pub played_unlock: bool,
 }
 
-fn default_anys_gateway() -> String {
-    "https://anys.mivik.moe".to_string()
-}
-
-/// How the current session was signed in. On HYKB builds this decides which
-/// anti-addiction check covers a restored session: a HYKB login is covered by
-/// the HYKB login SDK's own enforcement, an email login by the GTS SDK.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LoginSource {
-    Email,
-    Hykb,
-}
-
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
-    pub me: Option<User>,
-    /// Source of the current session. `None` means logged out, or data written
-    /// by an older version: the anti-addiction check then tries to restore the
-    /// HYKB session first and falls back to GTS.
-    pub login_source: Option<LoginSource>,
     pub charts: Vec<LocalChart>,
     pub local_records: HashMap<String, Option<SimpleRecord>>,
     pub config: Config,
-    pub message_check_time: Option<DateTime<Utc>>,
     pub language: Option<String>,
     pub theme: usize,
-    pub tokens: Option<(String, String)>,
     pub respacks: Vec<String>,
     pub respack_id: usize,
-    pub accept_invalid_cert: bool,
-    // for compatibility
-    pub read_tos_and_policy: bool,
-    pub terms_modified: Option<String>,
-    pub ignored_version: Option<semver::Version>,
-    pub character: Option<Character>,
-
-    pub enable_anys: bool,
-    #[serde(default = "default_anys_gateway")]
-    pub anys_gateway: String,
-
     pub prefer_reduced_motion: bool,
 
     #[serde(default, rename = "collections")]
@@ -144,8 +87,7 @@ pub struct Data {
     #[serde(default)]
     collection_uuids: Vec<Uuid>,
 
-    /// Need to know what path caused the problem when restarting the program next time
-    /// see: https://github.com/TeamFlos/phira/pull/689/#discussion_r2899026506
+    /// Track paths that failed startup scan so broken charts do not crash-loop on launch.
     #[serde(default)]
     pub import_scan_retry: HashMap<String, u8>,
 
@@ -209,7 +151,10 @@ impl Data {
         for entry in std::fs::read_dir(dir::custom_charts()?)? {
             let entry = entry?;
             let filename = entry.file_name();
-            let filename = filename.to_str().unwrap();
+            let Some(filename) = filename.to_str() else {
+                warn!("skipping non-UTF-8 custom chart entry");
+                continue;
+            };
             let filename = format!("custom/{filename}");
             let path = entry.path();
             if occurred.contains(&filename) {
@@ -222,7 +167,6 @@ impl Data {
                 warn!("skip startup import scan after retry limit reached: {filename}");
                 continue;
             }
-            // Persist retry count before parsing so crashes during parsing still consume one retry.
             bump_retry(&mut self.import_scan_retry, &filename);
             persist_retry_state(self);
             let Ok(mut fs) = prpr::fs::fs_from_file(&path) else {
@@ -248,7 +192,10 @@ impl Data {
         for entry in std::fs::read_dir(dir::downloaded_charts()?)? {
             let entry = entry?;
             let filename = entry.file_name();
-            let filename = filename.to_str().unwrap();
+            let Some(filename) = filename.to_str() else {
+                warn!("skipping non-UTF-8 downloaded chart entry");
+                continue;
+            };
             let Ok(id): Result<i32, _> = filename.parse() else { continue };
             let filename = format!("download/{filename}");
             let path = entry.path();
@@ -262,7 +209,6 @@ impl Data {
                 warn!("skip startup import scan after retry limit reached: {filename}");
                 continue;
             }
-            // Persist retry count before parsing so crashes during parsing still consume one retry.
             bump_retry(&mut self.import_scan_retry, &filename);
             persist_retry_state(self);
             let Ok(mut fs) = prpr::fs::fs_from_file(&path) else {
@@ -290,7 +236,10 @@ impl Data {
         for entry in std::fs::read_dir(dir::respacks()?)? {
             let entry = entry?;
             let filename = entry.file_name();
-            let filename = filename.to_str().unwrap().to_string();
+            let Some(filename) = filename.to_str().map(str::to_string) else {
+                warn!("skipping non-UTF-8 respack entry");
+                continue;
+            };
             if respacks.contains(&filename) {
                 continue;
             }
@@ -299,14 +248,8 @@ impl Data {
         self.respack_id = self.respack_id.min(self.respacks.len());
         if let Some(res_pack_path) = &mut self.config.res_pack_path {
             if res_pack_path.starts_with('/') {
-                // for compatibility
                 *res_pack_path = "chart.zip".to_owned();
             }
-        }
-        if self.read_tos_and_policy {
-            debug!("migrating from old version");
-            self.terms_modified = Some("Mon, 05 Aug 2024 17:32:41 GMT".to_owned());
-            self.read_tos_and_policy = false;
         }
         if !self.collection_cache.iter().any(|it| it.value().is_default) {
             let uuid = Uuid::new_v4();
@@ -338,10 +281,6 @@ impl Data {
     pub fn collections(&self) -> impl Iterator<Item = Arc<LocalCollection>> + '_ {
         self.collection_uuids.iter().map(|uuid| self.collection_info(uuid))
     }
-    pub fn set_collection_uuids(&mut self, uuids: Vec<Uuid>) {
-        self.collection_uuids = uuids;
-        self.collection_cache.clear();
-    }
     pub fn collection_by_index(&self, index: usize) -> Arc<LocalCollection> {
         let uuid = &self.collection_uuids[index];
         self.collection_info(uuid)
@@ -362,13 +301,9 @@ impl Data {
     pub fn remove_collection(&mut self, index: usize) -> Result<Uuid> {
         let uuid = self.collection_uuids.remove(index);
         let path = Self::collection_info_path(&uuid)?;
-        std::fs::remove_file(path)?;
+        let _ = std::fs::remove_file(path);
         self.collection_cache.remove(&uuid);
         Ok(uuid)
-    }
-    pub fn move_collection(&mut self, from: usize, to: usize) {
-        let uuid = self.collection_uuids.remove(from);
-        self.collection_uuids.insert(to, uuid);
     }
 
     fn collection_info_path(uuid: &Uuid) -> Result<String> {
@@ -385,7 +320,8 @@ impl Data {
             .or_insert_with(|| match Self::load_collection_info(uuid) {
                 Ok(info) => Arc::new(info),
                 Err(err) => {
-                    panic!("failed to load collection info of {uuid}: {err:?}");
+                    warn!(?err, "failed to load collection info of {uuid}, using empty fallback");
+                    Arc::new(LocalCollection::new(String::new()))
                 }
             })
             .value()

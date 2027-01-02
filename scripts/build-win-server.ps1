@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.3.1",
+    [string]$Version = "0.4.0",
     [ValidateSet("x86", "x86_64", "arm64")]
     [string]$Arch = "x86_64",
     [switch]$Launch
@@ -15,7 +15,13 @@ $triple = switch ($Arch) {
     "arm64"  { "aarch64-pc-windows-msvc" }
 }
 
-cargo build --release --target $triple -p philive-server -p philive-renderer -p philive-dashboard -p philive-hub -p philive-player
+# Build PLS, PLP, and PLR/PLD/PLH in separate cargo invocations to prevent Cargo feature unification
+# (keeps server modules out of PLP and keeps player/video modules out of PLS!)
+cargo build --release --target $triple -p philive-server
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo build --release --target $triple -p philive-player
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cargo build --release --target $triple -p philive-renderer -p philive-dashboard -p philive-hub
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $releaseDir = "$root\release"

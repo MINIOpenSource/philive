@@ -71,6 +71,7 @@ pub mod rephi;
 #[cfg(any(feature = "server", feature = "player"))]
 pub mod rephi_player;
 pub mod studio_ui;
+pub mod winui;
 #[cfg(not(any(feature = "server", feature = "player")))]
 pub mod rephi {
     use crate::{config::Config, info::ChartInfo, scene::Scene, time::TimeManager, ui::Ui};
@@ -136,6 +137,46 @@ pub mod rephi {
     ) -> anyhow::Result<std::path::PathBuf> {
         Ok(std::path::PathBuf::new())
     }
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_rephi_with_device_res(
+        _dir: &Path,
+        _hash: &str,
+        _info: &ChartInfo,
+        _cfg: &Config,
+        _raw: &[Vec<u8>],
+        _device_width: u32,
+        _device_height: u32,
+    ) -> anyhow::Result<std::path::PathBuf> {
+        Ok(std::path::PathBuf::new())
+    }
+    pub fn set_replays_dir(_dir: std::path::PathBuf) {}
+    pub fn replay_list_version() -> u64 {
+        0
+    }
+    pub fn begin_client_recording(_chart_dir: Option<std::path::PathBuf>, _info: &ChartInfo, _config: &Config) {}
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_client_frame(
+        _state_phase: u8,
+        _tm_now: f64,
+        _res_time: f64,
+        _paused: bool,
+        _touches: &[(f32, f32)],
+        _judgements: &[crate::mirror::MirrorJudgeEvent],
+        _device_width: u32,
+        _device_height: u32,
+    ) {
+    }
+    pub fn reset_client_recording() {}
+    pub fn flush_client_recording(_end_session: bool) {}
+    pub fn snapshot_client_recording_judgements() -> Vec<crate::mirror::MirrorJudgeEvent> {
+        Vec::new()
+    }
+    pub fn snapshot_client_recording_launch() -> Option<(Option<std::path::PathBuf>, ChartInfo, Config)> {
+        None
+    }
+    pub fn should_save_rephi_frames(_raw_frames: &[Vec<u8>]) -> bool {
+        false
+    }
 }
 pub mod scene;
 #[cfg(feature = "server")]
@@ -151,6 +192,31 @@ pub mod smtc {
     pub fn pause_at_end(_dur: f64) {}
     pub fn stop() {}
 }
+pub mod studio_l10n;
+pub use prpr_l10n as l10n;
+
+/// Returns `true` when the active UI locale is Simplified Chinese (`zh-CN`), `false` for English (`en-US`).
+#[inline]
+pub fn is_zh_locale() -> bool {
+    prpr_l10n::locale_order().first().copied() == Some(1)
+}
+
+/// Returns `zh` when the active UI locale is `zh-CN`, otherwise `en` (`en-US`).
+#[inline]
+pub fn tr<'a>(zh: &'a str, en: &'a str) -> &'a str {
+    if is_zh_locale() { zh } else { en }
+}
+
+/// Toggles the active UI locale between Simplified Chinese (`zh-CN`) and English (`en-US`).
+pub fn toggle_ui_locale() {
+    let next = if is_zh_locale() {
+        "en-US".parse().ok()
+    } else {
+        "zh-CN".parse().ok()
+    };
+    prpr_l10n::set_prefered_locale(next);
+}
+
 #[cfg(feature = "server")]
 pub mod spout_out;
 #[cfg(feature = "server")]
@@ -215,6 +281,9 @@ pub mod track_window {
     }
     pub fn push_frame(_t: f64, _score: u32, _touches: &[(f32, f32)], _judgements: &[(f64, u8, f64, bool, u8)]) {}
     pub fn rebuild_from_judgements(_t: f64, _score: u32, _judgements: &[(f64, u8, f64, bool, u8)]) {}
+    pub fn has_ending_summary() -> bool {
+        false
+    }
     pub fn enter_ending_summary(
         _score: u32,
         _accuracy: f32,
@@ -396,10 +465,6 @@ pub mod inputbox {
 
 #[cfg(feature = "log")]
 pub mod log;
-
-#[rustfmt::skip]
-#[cfg(closed)]
-pub mod inner;
 
 pub use scene::Main;
 

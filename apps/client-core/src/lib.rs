@@ -1,20 +1,14 @@
 prpr_l10n::tl_file!("common" ttl crate::);
 
-#[rustfmt::skip]
-#[cfg(closed)]
-mod inner;
-
 mod anim;
 mod charts_view;
-mod client;
+mod collection;
 mod crash;
 mod data;
-pub mod deeplink;
 mod icons;
 mod images;
 mod page;
 mod popup;
-mod rate;
 mod scene;
 mod tabs;
 mod tags;
@@ -26,16 +20,13 @@ use macroquad::prelude::*;
 use prpr::{
     build_conf,
     core::{init_assets, load_philive_fonts},
-    ext::SafeTexture,
     log,
     scene::show_error,
     time::TimeManager,
     ui::cleanup_audio,
     Main,
 };
-#[cfg(not(feature = "hykb"))]
-use prpr_l10n::GLOBAL;
-use prpr_l10n::{set_prefered_locale, LANGS};
+use prpr_l10n::{set_prefered_locale, GLOBAL, LANGS};
 use scene::MainScene;
 use std::{
     collections::VecDeque,
@@ -58,54 +49,24 @@ pub static mut DATA: Option<Data> = None;
 #[cfg(target_env = "ohos")]
 use napi_derive_ohos::napi;
 
-#[cfg(closed)]
-pub async fn load_res(name: &str) -> Vec<u8> {
-    let bytes = load_file(name).await.unwrap();
-    inner::resolve_data(bytes)
-}
-
-#[allow(unused)]
-pub async fn load_res_tex(name: &str) -> SafeTexture {
-    #[cfg(closed)]
-    {
-        let bytes = load_res(name).await;
-        let image = image::load_from_memory(&bytes).unwrap();
-        image.into()
-    }
-    #[cfg(not(closed))]
-    prpr::ext::BLACK_TEXTURE.clone()
-}
-
-/// Languages offered in the settings language picker, as indices into
-/// `LANGS`. The HYKB channel only allows English and Simplified Chinese.
+/// Languages offered in the settings language picker, as indices into `LANGS`.
 pub fn selectable_langs() -> impl Iterator<Item = usize> {
-    #[cfg(feature = "hykb")]
-    const ALLOWED: Option<&[&str]> = Some(&["en-US", "zh-CN"]);
-    #[cfg(not(feature = "hykb"))]
-    const ALLOWED: Option<&[&str]> = None;
-    (0..LANGS.len()).filter(|&id| ALLOWED.is_none_or(|allowed| allowed.contains(&LANGS[id])))
+    0..LANGS.len()
 }
 
 pub fn sync_data() {
-    // A language chosen before the HYKB channel restricted the picker (or
-    // carried over from another build) falls back to the channel default.
-    #[cfg(feature = "hykb")]
     if get_data()
         .language
         .as_ref()
-        .is_some_and(|lang| !selectable_langs().any(|id| LANGS[id] == lang))
+        .is_some_and(|lang| !LANGS.contains(&lang.as_str()))
     {
         get_data_mut().language = None;
     }
     if get_data().language.is_none() {
-        #[cfg(feature = "hykb")]
-        let default_lang = "zh-CN".to_owned();
-        #[cfg(not(feature = "hykb"))]
         let default_lang = LANGS[GLOBAL.order.lock().unwrap()[0]].to_owned();
         get_data_mut().language = Some(default_lang);
     }
     set_prefered_locale(get_data().language.as_ref().and_then(|it| it.parse().ok()));
-    let _ = client::set_access_token_sync(get_data().tokens.as_ref().map(|it| &*it.0));
 }
 
 pub fn set_data(data: Data) {
@@ -187,6 +148,10 @@ mod dir {
     pub fn respacks() -> Result<String> {
         ensure("data/respack")
     }
+
+    pub fn replays() -> Result<String> {
+        ensure("data/replays")
+    }
 }
 
 #[cfg(all(
@@ -223,6 +188,7 @@ async fn run_ohos_studio_role() -> Result<()> {
     splash.render_frame(None, 0.15, "");
     next_frame().await;
 
+    #[allow(unreachable_code)]
     init_assets();
     splash.upgrade_icons();
     splash.render_frame(None, 0.45, "");
@@ -238,6 +204,9 @@ async fn run_ohos_studio_role() -> Result<()> {
     let _guard = rt.enter();
 
     let dir = dir::root()?;
+    if let Ok(replays_dir) = dir::replays() {
+        prpr::rephi::set_replays_dir(std::path::PathBuf::from(replays_dir));
+    }
     log::register_with_dir(std::path::Path::new(&dir).join("logs"));
     let _ = std::fs::create_dir_all("/data/storage/el2/base/cache/mirror_charts");
     std::env::set_current_dir("/data/storage/el2/base").ok();
@@ -254,7 +223,7 @@ async fn run_ohos_studio_role() -> Result<()> {
     once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
 
     let (mut painter, _) = load_philive_fonts().await?;
-    splash.render_frame(Some(&mut painter), 0.85, "正在初始化工作区...");
+    splash.render_frame(Some(&mut painter), 0.85, prpr::tr("正在初始化工作区...", "Initializing workspace..."));
     next_frame().await;
 
     #[cfg(feature = "ohos-plp")]
@@ -442,6 +411,7 @@ async fn the_main() -> Result<()> {
         prpr::core::DPI_VALUE.store(250, std::sync::atomic::Ordering::Relaxed);
     }
 
+    #[allow(unreachable_code)]
     init_assets();
 
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -470,6 +440,9 @@ async fn the_main() -> Result<()> {
     }
 
     let dir = dir::root()?;
+    if let Ok(replays_dir) = dir::replays() {
+        prpr::rephi::set_replays_dir(std::path::PathBuf::from(replays_dir));
+    }
     log::register_with_dir(std::path::Path::new(&dir).join("logs"));
     {
         let cid_path = std::path::Path::new(&dir).join("client_id.txt");
@@ -766,9 +739,7 @@ pub extern "C" fn Java_quad_1native_QuadNative_setChosenFile(_env: EnvUnowned, _
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "C" fn Java_quad_1native_QuadNative_setDeepLink(_env: EnvUnowned, _class: JClass, url: JString) {
-    deeplink::set_deeplink(url.to_string());
-}
+pub extern "C" fn Java_quad_1native_QuadNative_setDeepLink(_env: EnvUnowned, _class: JClass, _url: JString) {}
 
 #[cfg(target_os = "android")]
 #[no_mangle]

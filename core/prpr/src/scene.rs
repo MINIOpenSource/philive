@@ -12,8 +12,10 @@ pub use game::{GameMode, GameScene, SimpleRecord};
 mod loading;
 pub use loading::{BasicPlayer, LoadingScene, SaveFn, UpdateFn, UploadFn};
 
+use crate::ext::{draw_image, screen_aspect, LocalTask, SafeTexture, ScaleType};
+#[allow(unused_imports)]
+use crate::ext::RectExt;
 use crate::{
-    ext::{draw_image, screen_aspect, LocalTask, RectExt, SafeTexture, ScaleType},
     judge::Judge,
     time::TimeManager,
     ui::{BillBoard, Dialog, Message, MessageHandle, MessageKind, TextPainter, Ui},
@@ -132,7 +134,10 @@ impl MessageBuilder {
         BILLBOARD.with(|it| {
             let mut guard = it.borrow_mut();
             let (msg, handle) = Message::new(std::mem::take(&mut self.content), guard.1.now() as _, self.duration, self.kind.clone());
-            guard.0.add(msg);
+            // Suppress all top-right notifications during Client gameplay
+            if !(!crate::mirror::receiver_enabled() && crate::mirror::is_in_game_scene()) {
+                guard.0.add(msg);
+            }
             handle
         })
     }
@@ -387,8 +392,8 @@ impl DesktopInputModal {
             _ => {}
         }
 
-        // Consume typed Unicode / IME characters (skip when Ctrl shortcut is held)
-        while let Some(ch) = get_char_pressed() {
+        // Consume typed Unicode / IME characters in FIFO order (skip when Ctrl shortcut is held)
+        for ch in drain_chars_pressed() {
             if ctrl {
                 continue;
             }
@@ -567,6 +572,19 @@ fn finish_desktop_input(modal: DesktopInputModal, confirmed: bool) {
 }
 
 #[inline]
+/// Drains all Unicode / IME characters queued during the current frame in exact FIFO order.
+///
+/// `macroquad::input::get_char_pressed()` pops from the back of a `Vec<char>` (LIFO), which
+/// reverses multi-character IME commits (such as Chinese phrases on Windows) unless reversed back.
+pub fn drain_chars_pressed() -> Vec<char> {
+    let mut chars = Vec::new();
+    while let Some(ch) = get_char_pressed() {
+        chars.push(ch);
+    }
+    chars.reverse();
+    chars
+}
+
 pub fn request_input(id: impl Into<String>, mut config: InputBox) {
     let id = id.into();
     *INPUT_TEXT.lock().unwrap() = (Some(id.clone()), None);
@@ -644,13 +662,19 @@ pub fn request_file(id: impl Into<String>) {
                 unsafe impl UIDocumentPickerDelegate for PickerDelegate {
                     // SAFETY: The signature is correct.
                     #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
-                    fn did_pick_documents_at_urls(&self, controller: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
+                    fn did_pick_documents_at_urls(&self, _controller: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
                         use objc2_foundation::{NSData, NSDataReadingOptions, NSTemporaryDirectory};
 
-                        let url = urls.firstObject().unwrap();
+                        let Some(url) = urls.firstObject() else {
+                            return;
+                        };
                         let need_close = unsafe { url.startAccessingSecurityScopedResource() };
+                        let data_res = NSData::dataWithContentsOfURL_options_error(&url, NSDataReadingOptions::Uncached);
+                        if need_close {
+                            unsafe { url.stopAccessingSecurityScopedResource() };
+                        }
 
-                        let data = match NSData::dataWithContentsOfURL_options_error(&url, NSDataReadingOptions::Uncached) {
+                        let data = match data_res {
                             Ok(data) => data,
                             Err(err) => {
                                 let message = err.localizedDescription().to_string();
@@ -658,14 +682,26 @@ pub fn request_file(id: impl Into<String>) {
                                 return;
                             }
                         };
-                        if need_close {
-                            unsafe { url.stopAccessingSecurityScopedResource() };
-                        }
 
                         let dir = NSTemporaryDirectory();
-                        let path = format!("{}{}", dir, uuid::Uuid::new_v4());
-                        data.writeToFile_atomically(&NSString::from_str(&path), true);
-                        CHOSEN_FILE.lock().unwrap().1 = Some(path);
+                        let ext = url
+                            .pathExtension()
+                            .map(|s| s.to_string())
+                            .filter(|s| !s.is_empty());
+                        let path = match ext {
+                            Some(ext) => format!("{}{}.{}", dir, uuid::Uuid::new_v4(), ext),
+                            None => format!("{}{}", dir, uuid::Uuid::new_v4()),
+                        };
+                        if data.writeToFile_atomically(&NSString::from_str(&path), true) {
+                            CHOSEN_FILE.lock().unwrap().1 = Some(path);
+                        } else {
+                            show_error(Error::msg("Failed to copy selected file to temporary directory").context(ttl!("read-file-failed")));
+                        }
+                    }
+
+                    #[unsafe(method(documentPickerWasCancelled:))]
+                    fn document_picker_was_cancelled(&self, _controller: &UIDocumentPickerViewController) {
+                        *CHOSEN_FILE.lock().unwrap() = (None, None);
                     }
                 }
             }
@@ -683,25 +719,34 @@ pub fn request_file(id: impl Into<String>) {
             let picker = if available!(ios = 14.0.0) {
                 use objc2_uniform_type_identifiers::UTType;
 
-                let ext = |e: &str| UTType::typeWithFilenameExtension(&NSString::from_str(e)).unwrap();
-                let types = NSArray::from_retained_slice(&[
-                    ext("zip"),
-                    ext("pez"),
-                    ext("jpg"),
-                    ext("png"),
-                    ext("jpeg"),
-                    ext("json"),
-                    ext("mp3"),
-                    ext("ogg"),
-                ]);
-                UIDocumentPickerViewController::initForOpeningContentTypes(picker, &types)
+                let mut type_vec: Vec<Retained<UTType>> = Vec::new();
+                for uti in ["public.zip-archive", "public.archive", "public.data", "public.item"] {
+                    if let Some(t) = UTType::typeWithIdentifier(&NSString::from_str(uti)) {
+                        type_vec.push(t);
+                    }
+                }
+                for e in ["zip", "pez", "jpg", "png", "jpeg", "json", "mp3", "ogg"] {
+                    if let Some(t) = UTType::typeWithFilenameExtension(&NSString::from_str(e)) {
+                        type_vec.push(t);
+                    }
+                }
+                let types = NSArray::from_retained_slice(&type_vec);
+                // `asCopy: true` is critical on iOS 14+: open-in-place (`asCopy: false`) highlights
+                // `.zip` in Files/iCloud/third-party providers yet refuses to open read-only archives!
+                UIDocumentPickerViewController::initForOpeningContentTypes_asCopy(picker, &types, true)
             } else {
                 #[allow(deprecated)]
                 {
                     use objc2_ui_kit::UIDocumentPickerMode;
 
                     let ext = NSString::from_str;
-                    let types = NSArray::from_retained_slice(&[ext("public.image"), ext("public.archive")]);
+                    let types = NSArray::from_retained_slice(&[
+                        ext("public.zip-archive"),
+                        ext("public.archive"),
+                        ext("public.image"),
+                        ext("public.data"),
+                        ext("public.item"),
+                    ]);
                     UIDocumentPickerViewController::initWithDocumentTypes_inMode(picker, &types, UIDocumentPickerMode::Import)
                 }
             };
@@ -976,14 +1021,17 @@ impl Main {
             gl.flush();
             // gl.quad_gl.render_pass(None);
             // gl.quad_gl.viewport(None);
-            if !(crate::mirror::receiver_enabled() && !crate::rephi::is_offline_ui_active()) {
+            let suppress_client_game_toast =
+                !crate::mirror::receiver_enabled() && crate::mirror::is_in_game_scene();
+            if suppress_client_game_toast {
+                BILLBOARD.with(|it| it.borrow_mut().0.clear());
+            } else if !(crate::mirror::receiver_enabled() && !crate::rephi::is_offline_ui_active()) {
                 BILLBOARD.with(|it| {
                     let mut guard = it.borrow_mut();
                     let t = guard.1.now() as f32;
                     guard.0.render(&mut ui, t);
                 });
             }
-            crate::mirror::render_sender_hud(&mut ui);
             DIALOG.with(|it| {
                 if let Some(dialog) = it.borrow_mut().as_mut() {
                     dialog.render(&mut ui, self.tm.now() as _);

@@ -36,6 +36,9 @@ fi
 echo "==> [Linux] Workspace check..."
 cargo check --workspace --exclude prpr-weblive --tests
 
+echo "==> [Linux] PLU CLI help smoke check..."
+cargo run -p philive-unified -- --help >/dev/null
+
 echo "==> [Linux] Rust unit & l10n tests..."
 cargo test -p prpr --features "server client log" --lib
 cargo test -p prpr --test l10n
